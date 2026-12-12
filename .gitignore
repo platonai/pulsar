@@ -190,6 +190,10 @@ bin/maintenance/state/*.lock
 # Bulk run artifacts produced by agent sessions (HTML corpora, extracted tables)
 /output/
 
+# Crawl deliverables and downloaded page archives left in the repo root
+/deliverables/
+/*.zip
+
 # Coworker runtime state (fetched issue tracking state, not content)
 **/.fetch-state.json
 
