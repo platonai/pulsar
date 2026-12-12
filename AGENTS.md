@@ -318,6 +318,8 @@ logger.info("Task {} finished in {} ms", taskId, cost)  // placeholders, never c
 
 **Default policy:** Don't run full suites. Compile with tests skipped, run smallest relevant scope. Upgrade scope when risk increases (cross-module, public API/DTO/serialization, Spring wiring, dependency bumps, concurrency/I/O, browser lifecycle).
 
+**Test sites & examples:** For scraping/crawl/e2e/benchmark tests and any new showcase or demo case, pick the target site from the verified list in [docs-dev/test-scraping-sites.md](docs-dev/test-scraping-sites.md) first, matching the level to the capability under test (L1 static HTML, L2 list+detail/price, L3 JS rendering/login/Shadow DOM, L4 cross-site concurrency/API). Reuse the DOM selectors already recorded there instead of inventing new ones; add a new site (with verified selectors) to that file only when no listed site covers the scenario, and update its "最后更新" date.
+
 **Tag-driven scheduling** — use tags from `docs/TESTING.md`:
 - Scope: `Unit`, `Integration`, `E2E`, `SDK`
 - Speed: `Fast` (<5s), `Slow` (5–30s), `Heavy` (>30s)
