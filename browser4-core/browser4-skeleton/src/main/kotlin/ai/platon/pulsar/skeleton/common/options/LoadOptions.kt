@@ -354,6 +354,35 @@ open class LoadOptions(
     var pageLoadTimeout = InteractSettings.DEFAULT.pageLoadTimeout
 
     /**
+     * Extra time to wait after the page is loaded and scrolled, before the document is captured.
+     *
+     * Use it for sites that render a final content burst (a review block, a recommendation
+     * rail) after the visible page reports ready. Combine it with [requireNotBlank] to poll a
+     * specific element instead of relying on a blind delay.
+     */
+    @ApiPublic
+    @Parameter(
+        names = ["-wal", "-waitAfterLoad", "--wait-after-load"], converter = DurationConverter::class,
+        description = "The extra time to wait after the page is loaded and scrolled"
+    )
+    var waitAfterLoad: Duration = Duration.ZERO
+
+    /**
+     * CSS selector of a reveal control to click once after the page is loaded and scrolled, before capture.
+     *
+     * Use it for content gated behind an interaction (e.g. an "expand reviews" button) that
+     * scrolling alone does not reach. Pair it with [requireNotBlank] to wait for the revealed
+     * block. A click that navigates to a different path is refused, so a reveal control must
+     * act on the same page.
+     */
+    @ApiPublic
+    @Parameter(
+        names = ["-cbc", "-clickBeforeCapture", "--click-before-capture"],
+        description = "The selector of a reveal control to click once before capture"
+    )
+    var clickBeforeCapture: String = ""
+
+    /**
      * Cache expiration duration specifically for item detail pages.
      *
      * Controls how long item detail pages remain valid in the cache before requiring refresh.
@@ -1208,6 +1237,12 @@ open class LoadOptions(
             option("pageLoadTimeout", arrayOf("-plt", "-pageLoadTimeout", "--page-load-timeout"),
                 description = "The maximum time to wait for a page to finish",
                 get = { it.pageLoadTimeout }, set = { o, v -> o.pageLoadTimeout = v }),
+            option("waitAfterLoad", arrayOf("-wal", "-waitAfterLoad", "--wait-after-load"),
+                description = "The extra time to wait after the page is loaded and scrolled",
+                get = { it.waitAfterLoad }, set = { o, v -> o.waitAfterLoad = v }),
+            option("clickBeforeCapture", arrayOf("-cbc", "-clickBeforeCapture", "--click-before-capture"),
+                description = "The selector of a reveal control to click once before capture",
+                get = { it.clickBeforeCapture }, set = { o, v -> o.clickBeforeCapture = v }),
             option("itemExpires", arrayOf("-ii", "-itemExpire", "-itemExpires", "--item-expires"),
                 isApiPublic = true,
                 description = "The same as expires, but only works for item pages",

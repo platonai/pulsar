@@ -155,6 +155,31 @@ and cookies are left exactly as they were. The submitted banner names the profil
 This is what makes "warm the profile once, crawl many times" hold: open the site in a session,
 choose the delivery location / language there once, then crawl with that session.
 
+### Post-load scroll and waits
+
+Scrolling and post-load waiting are **LoadOptions**, so they go through `--args` and need no
+separate crawl flag:
+
+```bash
+browser4-cli crawl --seed-file urls.txt -d 0 --session amazon-us --refresh \
+  --args "-scrollCount 8 -scrollInterval 1s -waitAfterLoad 2s"
+```
+
+- `-scrollCount N` / `-scrollInterval` scroll the page N times after load (lazy content).
+- `-waitAfterLoad 2s` adds a fixed settle delay after load+scroll.
+- `-requireNotBlank <css>` makes the crawl poll that selector until its text is non-blank
+  (bounded by the smaller of `--page-load-timeout` and `-scriptTimeout`), then still validates
+  it at parse time. Combine it with the two above to capture late-rendered blocks.
+- `-clickBeforeCapture <css>` clicks a reveal control once after scrolling, through trusted CDP
+  input (a missing or occluded target fails loudly). A click that navigates to a different path
+  is refused, so the control must act on the same page. Pair it with `-requireNotBlank` to wait
+  for the block it exposes.
+
+These are **bounded** waits: they can capture content that renders on scroll or a short timer,
+and `-clickBeforeCapture` can open content gated behind one in-page control. A deeper flow
+(multiple clicks, a multi-step dialog, a cross-page expansion) still needs an explicit agent
+action rather than a single pre-capture click.
+
 
 ### Task budget (`--timeout`)
 

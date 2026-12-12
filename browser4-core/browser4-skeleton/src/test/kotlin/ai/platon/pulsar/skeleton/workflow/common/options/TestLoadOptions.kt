@@ -75,6 +75,31 @@ class TestLoadOptions {
     }
 
     @Test
+    fun testWaitAfterLoadOption() {
+        // Default: no extra settle wait after the page is loaded and scrolled.
+        val default = LoadOptions.parse("-expires 1s", conf)
+        assertEquals(Duration.ZERO, default.waitAfterLoad)
+
+        val options = LoadOptions.parse("-waitAfterLoad 2s", conf)
+        assertEquals(Duration.ofSeconds(2), options.waitAfterLoad)
+
+        val aliased = LoadOptions.parse("-wal 3s", conf)
+        assertEquals(Duration.ofSeconds(3), aliased.waitAfterLoad)
+    }
+
+    @Test
+    fun testClickBeforeCaptureOption() {
+        val default = LoadOptions.parse("-expires 1s", conf)
+        assertEquals("", default.clickBeforeCapture)
+
+        val options = LoadOptions.parse("-clickBeforeCapture #show-reviews", conf)
+        assertEquals("#show-reviews", options.clickBeforeCapture)
+
+        val aliased = LoadOptions.parse("-cbc a.expand", conf)
+        assertEquals("a.expand", aliased.clickBeforeCapture)
+    }
+
+    @Test
     fun testSpecialChar() {
         val args = "-label com.br"
         val options = LoadOptions.parse(args)

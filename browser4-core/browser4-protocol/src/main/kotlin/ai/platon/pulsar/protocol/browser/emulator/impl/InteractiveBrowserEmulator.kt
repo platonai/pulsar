@@ -859,12 +859,32 @@ open class InteractiveBrowserEmulator(
             emit1(EmulateEvents.didScroll, page, driver)
         }
 
-//        if (result.state.isContinue && hasScript) {
-//            val selectors = task.page.options.waitNonBlank.split(",")
-//            if (selectors.isNotEmpty()) {
-//                waitForElementUntilNonBlank(task, selectors)
-//            }
-//        }
+        // Opt-in post-load waits.  `waitAfterLoad` gives a page that renders a final
+        // content burst time to finish; `requireNotBlank` then polls the same selector the
+        // parser validates later, so a late-rendered block (e.g. a review section) can be
+        // captured instead of invalidating and refetching the whole page.
+        if (result.state.isContinue && hasScript) {
+            // Opt-in interaction: click a reveal control once, then wait for the content it
+            // exposes.  A reveal control is what reaches content that scrolling alone never
+            // shows (e.g. an "expand reviews" button).
+            val clickSelector = task.page.options.clickBeforeCapture.trim()
+            if (clickSelector.isNotEmpty()) {
+                clickBeforeCapture(task, clickSelector)
+            }
+
+            val waitAfterLoad = task.page.options.waitAfterLoad
+            if (waitAfterLoad.toMillis() > 0) {
+                delay(waitAfterLoad.toMillis().milliseconds)
+            }
+
+            val requiredElements = task.page.options.requireNotBlank
+                .split(',')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            if (requiredElements.isNotEmpty()) {
+                waitForElementUntilNonBlank(task, requiredElements)
+            }
+        }
 
         // `hasScript` is only a snapshot of the wait above.  The on-demand re-injection
         // below can make the runtime available afterwards, and the feature computation
@@ -1154,6 +1174,52 @@ open class InteractiveBrowserEmulator(
         updateCaptureMetaLinks(page, driver)
     }
 
+    /**
+     * Pages whose reveal control has already been clicked. Keyed by page identity so a retried
+     * interact() on the same page does not click twice (a second click would collapse the very
+     * block the first one revealed), while a genuinely new fetch gets a new page and clicks again.
+     */
+    private val clickedCaptureTargets = java.util.WeakHashMap<WebPage, MutableSet<String>>()
+
+    /**
+     * Clicks a reveal control once before capture.
+     *
+     * The click goes through [WebDriver.click], so it is a trusted CDP input: the target is
+     * scrolled into view, and a missing or occluded target fails loudly instead of being
+     * silently skipped. A click that navigates to a different path is refused - capturing that
+     * page would return an unrelated document.
+     */
+    private suspend fun clickBeforeCapture(interactTask: InteractTask, selector: String) {
+        val page = interactTask.page
+        val firstClick = synchronized(clickedCaptureTargets) {
+            clickedCaptureTargets.getOrPut(page) { mutableSetOf() }.add(selector)
+        }
+        if (!firstClick) {
+            return
+        }
+
+        val before = interactTask.url
+        interactTask.driver.click(selector, 1)
+
+        val after = evaluate(interactTask, "location.href", false)?.toString() ?: return
+        if (pathOf(after) != pathOf(before)) {
+            throw IllegalStateException(
+                "clickBeforeCapture('$selector') navigated to $after (was $before); " +
+                    "refusing to capture an unrelated page"
+            )
+        }
+    }
+
+    private fun pathOf(url: String): String = url.substringBefore('?').substringBefore('#')
+
+    /**
+     * Polls until every required selector resolves to an element whose text is non-blank.
+     *
+     * The wait is bounded by the smaller of [InteractSettings.pageLoadTimeout] and
+     * [InteractSettings.scriptTimeout], so an element that never renders cannot stall a
+     * bulk crawl forever. Selectors are JSON-quoted before being embedded in the evaluated
+     * expression, so a quote in a selector cannot break the script.
+     */
     protected open suspend fun waitForElementUntilNonBlank(
         interactTask: InteractTask, requiredElements: List<String>,
     ) {
@@ -1161,16 +1227,37 @@ open class InteractiveBrowserEmulator(
             return
         }
 
-        val expressions = requiredElements.map { "!!document.querySelector('$it')" }
-        var scrollCount = 5
+        val settings = interactTask.interactSettings
+        val pollMillis = settings.scrollInterval.toMillis().coerceIn(200L, 2_000L)
+        val budgetMillis = minOf(settings.pageLoadTimeout.toMillis(), settings.scriptTimeout.toMillis())
+        val deadline = System.currentTimeMillis() + budgetMillis.coerceAtLeast(pollMillis)
 
-        val delayMillis = interactTask.interactSettings.scrollInterval.toMillis()
-        var exists: Any? = null
-        while (scrollCount-- > 0 && (exists == null || exists == false)) {
+        val expressions = requiredElements.map { selector ->
+            val quoted = pulsarObjectMapper().writeValueAsString(selector)
+            "(function(){var el=document.querySelector($quoted);" +
+                "return !!el && ((el.innerText||el.textContent||'')+'').trim().length>0;})()"
+        }
+
+        var ready = false
+        var round = 0
+        while (!ready && System.currentTimeMillis() < deadline && isActive &&
+            !interactTask.navigateTask.fetchTask.isCanceled
+        ) {
+            round++
             counterJsWaits.inc()
-            val verbose = false
-            exists = expressions.all { expression -> true == evaluate(interactTask, expression, verbose) }
-            delay(delayMillis.milliseconds)
+            ready = expressions.all { expression -> true == evaluate(interactTask, expression, false) }
+            if (!ready) {
+                delay(pollMillis.milliseconds)
+            }
+        }
+
+        if (!ready) {
+            logger.warn(
+                "Timeout after {} round(s) waiting for required element(s) to be non-blank: {} | {}",
+                round, requiredElements.joinToString(","), interactTask.url
+            )
+        } else if (round > 1) {
+            logger.debug("Required element(s) non-blank after {} round(s) | {}", round, interactTask.url)
         }
     }
 
