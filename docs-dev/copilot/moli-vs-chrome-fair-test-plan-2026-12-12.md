@@ -1,6 +1,6 @@
 # moli × Chrome 公平性能对比测试计划
 
-- 日期：2026-12-12 01:30（Asia/Shanghai）执行
+- 日期：2026-12-12 03:00（Asia/Shanghai）执行
 - 代码基线：`4.17.x`（`4.17.7-SNAPSHOT`）
 - 关联：[总对比计划](moli-vs-chrome-comparison-test-plan-2026-12-11.md)、[moli 适用性矩阵](moli-browser-test-matrix-2026-12-10.md)
 - 脚本：[run-fair-comparison.ps1](file:///D:/workspace/Browser4/Browser4-4.17/bin/tests/run-fair-comparison.ps1)
@@ -92,7 +92,7 @@ pwsh bin/tests/run-fair-comparison.ps1 `
   -Stage fair `
   -Warmup 1 `
   -Rounds 5 `
-  -Out target/comparison/fair-20261212-0130
+  -Out target/comparison/fair-20261212-0300
 ```
 
 时间预算（基于首轮单轮耗时）：
@@ -106,25 +106,25 @@ pwsh bin/tests/run-fair-comparison.ps1 `
 
 产物：
 
-- `target/comparison/fair-20261212-0130/fair-metrics.json` / `.md` —— 每用例中位数/P90、比值、汇总
+- `target/comparison/fair-20261212-0300/fair-metrics.json` / `.md` —— 每用例中位数/P90、比值、汇总
 - `comparison.json` / `.md` —— 由 `summarize-channel-comparison.ps1` 生成的逐用例对齐与差异表
 - `comparison-meta.json` —— 版本、环境快照、每轮墙钟
 - `runs/<channel>/fair/round-NN/` —— 原始 Surefire XML
 
 失败处理：基线（Chrome）任一轮失败会立即中止并保留现场；候选失败只记录不中止。中止后不自动重试，避免在异常机器状态下刷数据。
 
-## 8. 凌晨一点半调度
+## 8. 凌晨三点调度
 
-一次性任务，2026-12-12 01:30（Asia/Shanghai）执行上面命令，输出固定到 `target/comparison/fair-20261212-0130`。任务完成后读取 `fair-metrics.md` 与 `comparison.md`，按 §5 的规则给出结论，并明确标注「仅覆盖单页路径」。
+一次性任务，2026-12-12 03:00（Asia/Shanghai）执行上面命令，输出固定到 `target/comparison/fair-20261212-0300`。任务完成后读取 `fair-metrics.md` 与 `comparison.md`，按 §5 的规则给出结论，并明确标注「仅覆盖单页路径」。
 
-调度状态：已创建，任务 ID `e576873e`，名称「moli vs Chrome 公平性能对比」，下次运行 `2026-12-12T01:30:00+08:00`。
+调度状态：已创建，任务 ID `e576873e`，名称「moli vs Chrome 公平性能对比」，下次运行 `2026-12-12T03:00:00+08:00`。
 
-调度不改变上述协议；若机器在 01:30 不可用或 moli 缺失，任务失败并保留原因，不自动重试。
+调度不改变上述协议；若机器在 03:00 不可用或 moli 缺失，任务失败并保留原因，不自动重试。
 
 ## 9. 结果记录模板
 
 ```text
-Run: fair-20261212-0130
+Run: fair-20261212-0300
 Rounds: 5 measured / 1 warmup discarded / alternating
 Environment: <CPU>, <RAM>, <power plan>, Chrome <ver>, moli <ver>
 
