@@ -22,9 +22,6 @@
 
     <artifactId>browser4-browser-brave</artifactId>
 
-    <!-- Locked plugin version; does not follow repo version bumps. -->
-    <version>4.17.6-SNAPSHOT</version>
-
     <name>Browser4 Browser Brave</name>
     <description>
         Brave browser resolver (Chromium-based). Ships a ServiceLoader-registered

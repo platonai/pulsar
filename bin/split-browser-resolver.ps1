@@ -203,9 +203,6 @@ $pom = @"
 
     <artifactId>$ArtifactId</artifactId>
 
-    <!-- Locked plugin version; does not follow repo version bumps. -->
-    <version>$Version</version>
-
     <name>Browser4 Browser $Title</name>
     <description>
         $ClassName — a ServiceLoader-registered BrowserBinaryResolver. Adding this jar to

@@ -215,7 +215,7 @@ function Get-FunctionsFromScript {
 Write-Host "Source : $MonitorScriptPath" -ForegroundColor DarkGray
 
 $funcText = Get-FunctionsFromScript -ScriptPath $MonitorScriptPath `
-    -FunctionNames @('ConvertTo-LogLines', 'Parse-GitHubLogLine', 'Get-FailingTestNames', 'Extract-MinimalErrors', 'New-CoworkerFailureTask', 'Get-PomOwnVersionFacts', 'Set-PomOwnVersion', 'Restore-PomDependencyPin', 'Invoke-PostReleaseVersionBump', 'Sync-MainToHead', 'Select-TriggeredRun')
+    -FunctionNames @('ConvertTo-LogLines', 'Parse-GitHubLogLine', 'Get-FailingTestNames', 'Extract-MinimalErrors', 'New-CoworkerFailureTask', 'Invoke-PostReleaseVersionBump', 'Sync-MainToHead', 'Select-TriggeredRun')
 
 Invoke-Expression $funcText
 
@@ -636,84 +636,6 @@ try {
     $status = git -C $bumpRepo status --porcelain
     Assert-Returns -Label 'Bump: working tree clean after commit' -Actual ($null -eq $status -or $status.Count -eq 0) -Expected $true} finally {
     Remove-Item $bumpRepo -Recurse -Force -ErrorAction SilentlyContinue
-}
-
-Write-Host "━━━ Invoke-PostReleaseVersionBump: locked plugin versions ━━━" -ForegroundColor Cyan
-
-# A plugin under browser4-plugins/ owns its artifact version: it only moves
-# when the plugin code changes.  The bump used to replace the version string in
-# every tracked pom, so v4.17.5 -> v4.17.6 moved all 17 plugins (and every pin
-# pointing at them) although none of them had changed.
-$bumpRepoPlugin = New-BumpTestRepo -VersionFileContent '4.13.5-SNAPSHOT'
-$pluginPomPath = Join-Path $bumpRepoPlugin 'browser4-plugins/browser4-demo/pom.xml'
-$consumerPomPath = Join-Path $bumpRepoPlugin 'browser4-tests/consumer/pom.xml'
-try {
-    New-Item -ItemType Directory -Path (Split-Path -Parent $pluginPomPath) -Force | Out-Null
-    Set-Content -LiteralPath $pluginPomPath -Value @'
-<project>
-    <parent>
-        <groupId>ai.platon.pulsar</groupId>
-        <artifactId>browser4-pdk</artifactId>
-        <version>4.13.5-SNAPSHOT</version>
-        <relativePath>../../browser4-pdk/pom.xml</relativePath>
-    </parent>
-    <artifactId>browser4-demo</artifactId>
-    <!-- Locked plugin version; does not follow repo version bumps. -->
-    <version>4.13.2-SNAPSHOT</version>
-    <name>Browser4 Demo</name>
-</project>
-'@ -Encoding UTF8
-
-    New-Item -ItemType Directory -Path (Split-Path -Parent $consumerPomPath) -Force | Out-Null
-    Set-Content -LiteralPath $consumerPomPath -Value @'
-<project>
-    <parent>
-        <groupId>ai.platon.pulsar</groupId>
-        <artifactId>browser4</artifactId>
-        <version>4.13.5-SNAPSHOT</version>
-    </parent>
-    <artifactId>consumer</artifactId>
-    <dependencies>
-        <dependency>
-            <groupId>ai.platon.pulsar</groupId>
-            <artifactId>browser4-demo</artifactId>
-            <version>4.13.2-SNAPSHOT</version>
-            <scope>test</scope>
-        </dependency>
-    </dependencies>
-    <dependencyManagement>
-        <dependencies>
-            <dependency>
-                <groupId>ai.platon.pulsar</groupId>
-                <artifactId>browser4-core-sibling</artifactId>
-                <version>4.13.5-SNAPSHOT</version>
-            </dependency>
-        </dependencies>
-    </dependencyManagement>
-</project>
-'@ -Encoding UTF8
-
-    git -C $bumpRepoPlugin add -A
-    git -C $bumpRepoPlugin commit -qm 'seed the locked plugin fleet'
-
-    $pluginBumpResult = Invoke-PostReleaseVersionBump -RepoRoot $bumpRepoPlugin -Remote origin -SkipPush
-    Assert-Returns -Label 'Bump+plugins: still reports local-only' -Actual $pluginBumpResult -Expected 'local-only'
-
-    $pluginPom = Get-Content -LiteralPath $pluginPomPath -Raw
-    Assert-ContainsString -Label 'Bump+plugins: parent reference follows the repo version' `
-        -Haystack $pluginPom -Needle '4.13.6-SNAPSHOT'
-    Assert-ContainsString -Label 'Bump+plugins: the plugin keeps its own version' `
-        -Haystack $pluginPom -Needle '<version>4.13.2-SNAPSHOT</version>'
-    Assert-Returns -Label 'Bump+plugins: the plugin version is not bumped' `
-        -Actual ($pluginPom -match '<version>4\.13\.6-SNAPSHOT</version>\s*</project>') -Expected $false
-
-    $consumerPom = Get-Content -LiteralPath $consumerPomPath -Raw
-    Assert-ContainsString -Label 'Bump+plugins: a pin on the plugin keeps the plugin version' `
-        -Haystack $consumerPom -Needle '<version>4.13.2-SNAPSHOT</version>'
-    Assert-ContainsString -Label 'Bump+plugins: a non-plugin pin still follows the repo version' `
-        -Haystack $consumerPom -Needle '<version>4.13.6-SNAPSHOT</version>'
-} finally {
-    Remove-Item $bumpRepoPlugin -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 Write-Host "━━━ Invoke-PostReleaseVersionBump: winget manifest ━━━" -ForegroundColor Cyan

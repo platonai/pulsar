@@ -19,10 +19,6 @@
         <relativePath>../../browser4-pdk/pom.xml</relativePath>
     </parent>
 
-    <!-- Locked plugin version; does not follow repo version bumps.
-         Increment only when the plugin code itself changes. -->
-    <version>4.17.6-SNAPSHOT</version>
-
     <artifactId>browser4-document</artifactId>
     <name>Browser4 Document</name>
     <description>Parse PDF, Word, Excel, PowerPoint and other documents into text</description>

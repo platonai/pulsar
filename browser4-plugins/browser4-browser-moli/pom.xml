@@ -22,9 +22,6 @@
 
     <artifactId>browser4-browser-moli</artifactId>
 
-    <!-- Locked plugin version; does not follow repo version bumps. -->
-    <version>4.17.6-SNAPSHOT</version>
-
     <name>Browser4 Browser Moli</name>
     <description>
         MoliBinaryResolver — a ServiceLoader-registered BrowserBinaryResolver. Adding this jar to

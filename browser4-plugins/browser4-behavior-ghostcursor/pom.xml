@@ -22,9 +22,6 @@
 
     <artifactId>browser4-behavior-ghostcursor</artifactId>
 
-    <!-- Locked plugin version; does not follow repo version bumps. -->
-    <version>4.17.6-SNAPSHOT</version>
-
     <name>Browser4 Behavior Ghost Cursor</name>
     <description>
         An alternative InteractionHumanizer that ports the ghost-cursor trajectory model:

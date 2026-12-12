@@ -45,45 +45,15 @@ node bin/version.mjs cli auto --dry-run  # Preview CLI bump
 node bin/version.mjs check             # Full version consistency check
 ```
 
-**Locked plugin versions.** A plugin under `browser4-plugins/` that declares its
-own `<version>` owns that version: it only moves when the plugin code changes.
-`sync`, `bump`, `auto` and `release` snapshot those versions (and every pin that
-points at such a plugin — root `dependencyManagement`, the PDK BOM, test pins)
-and restore them after the global rewrite; `check` accepts a plugin version that
-differs from `VERSION`, but requires a pin on a plugin to match the plugin's own
+**Plugin versions follow the repo version.** Plugins under `browser4-plugins/`
+have no `<version>` of their own: they inherit the reactor version, and the
+root `dependencyManagement` pins them at `${project.version}`. `sync`, `bump`,
+`auto` and `release` therefore move every plugin together with the rest of the
+project, and the runtime bundle only ships JARs built from the checked-out
 version.
 
-`release` only keeps versions that are already **final**: a plugin still on
-`X.Y.Z-SNAPSHOT` is finalized with everything else (`X.Y.Z`). Restoring the
-snapshot would leave `X.Y.Z-SNAPSHOT` plugin jars in an `X.Y.Z` reactor, which
-the Maven release build no longer resolves; `release` now also fails loudly when
-any reactor pom still carries `-SNAPSHOT` after the rewrite.
-
-**Why the lock exists, and what it has cost.** The lock is deliberate: a repo
-version bump used to move every plugin artifact, including unchanged ones, and
-the runtime bundle then refused to ship the older JARs (`539d0859de`). It has
-two recorded failure modes, both fixed in favour of the design rather than by
-reverting it:
-
-- **v4.17.5 → v4.17.6:** `mvn versions:set -DprocessAllModules` renamed **all 17
-  plugins** although none had changed; fixed by snapshotting and restoring the
-  locked plugin versions and every pin that points at them (`342ba04496`).
-- **v4.17.6 release:** restoring locked `X.Y.Z-SNAPSHOT` plugin versions into a
-  final `X.Y.Z` reactor left SNAPSHOT jars in a release build and broke Maven
-  resolution; fixed by finalizing SNAPSHOT plugins during `release` and failing
-  when any `-SNAPSHOT` remains (`48be8b407a`).
-
-Rules for new release tooling:
-
-- Any script that rewrites poms globally (`versions:set`, `sed`-style edits)
-  must snapshot and restore the `browser4-plugins/` versions **and the literal
-  pins on them**. Do not "fix" a lagging plugin by bumping it — a plugin version
-  only moves when the plugin code changes.
-- `release` must only lock already-final plugin versions; a plugin still on
-  `-SNAPSHOT` is finalized with the reactor, never restored.
-- `check` accepts a plugin version that differs from `VERSION` (by design) but
-  requires a pin to match the plugin's own version. Host/plugin compatibility is
-  enforced separately by the plugin `sdkVersion` check, not by this lock.
+`release` fails loudly when any reactor pom still carries `-SNAPSHOT` after the
+rewrite, so a release build never mixes final and snapshot artifacts.
 
 ### `bump-version.ps1` → `version.mjs bump`
 
@@ -96,14 +66,6 @@ Bumps the project version by the specified part (major, minor, or patch).
 - Runs `check-publish-status.ps1` as a precheck (verifies the current version is
   the latest GitHub release and that the `pulsar-bom` artifact is on Maven Central).
 - Updates `pom.xml`, `VERSION`, and commits the changes to Git.
-- Also rewrites `<browser4.pdk.bom.version>` in `browser4-pdk/pom.xml`:
-  `mvn versions:set` only touches `<version>` elements, so this property used to
-  keep the previous SNAPSHOT and the release's Docker build then failed with
-  `Non-resolvable import POM: browser4-pdk-bom:pom:<old>-SNAPSHOT` (v4.17.1,
-  v4.17.2 and v4.17.3). `node bin/version.mjs check` now fails on the same
-  drift, so it cannot reach a tag unnoticed.
-- `node bin/version.mjs sync` repairs the same property in place (before Maven
-  runs — a stale pin makes the whole reactor unresolvable).
 - Materializes the next release's winget manifest
   (`cli/browser4-launcher/installer/winget/Browser4/<version>/`) from the
   previous version through `bin/release/new-winget-manifest.ps1`, so the tag
@@ -233,10 +195,8 @@ actually trigger and monitor.
   materializes the next release's winget manifest (same generator the `bump`
   command uses), then commits and pushes it as
   `Auto-bump version to X.Y.(Z+1)-SNAPSHOT` — so the next release starts from
-  the next patch. Plugins under `browser4-plugins/` keep their own
-  `pom.xml` `<version>` (only the `<parent>` reference follows the repo), and
-  pins pointing at such a plugin keep the plugin version: a plugin version only
-  moves when the plugin code changes. It then fast-forwards `main` to the new
+  the next patch. Plugins under `browser4-plugins/` follow the repo version like
+  every other module. It then fast-forwards `main` to the new
   tip and pushes it, so main carries the release **and** the bump commit instead
   of drifting behind. Pass `-SkipVersionBump` to disable the bump (main is still
   left at the release commit by `trigger-release.ps1`).

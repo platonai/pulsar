@@ -22,9 +22,6 @@
 
     <artifactId>browser4-browser-obscura</artifactId>
 
-    <!-- Locked plugin version; does not follow repo version bumps. -->
-    <version>4.17.6-SNAPSHOT</version>
-
     <name>Browser4 Browser Obscura</name>
     <description>
         ObscuraBinaryResolver — a ServiceLoader-registered BrowserBinaryResolver. Adding this jar to

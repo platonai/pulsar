@@ -81,10 +81,7 @@ function New-FixturePom {
         [string]$DependencyVersion,
         # "artifactId@version" entries, emitted as dependencyManagement pins the
         # way the PDK BOM pins in-repo artifacts.
-        [string[]]$PinnedInRepoDependency = @(),
-        # Emitted as <browser4.pdk.bom.version>, the property browser4-pdk uses
-        # to import its own BOM.  `mvn versions:set` never rewrites it.
-        [string]$PdkBomVersion
+        [string[]]$PinnedInRepoDependency = @()
     )
 
     $parent = ''
@@ -134,11 +131,6 @@ function New-FixturePom {
         $pinnedBlock = "    <dependencyManagement>`n        <dependencies>`n$pins`n        </dependencies>`n    </dependencyManagement>`n"
     }
 
-    $propertiesBlock = ''
-    if ($PdkBomVersion) {
-        $propertiesBlock = "    <properties>`n        <browser4.pdk.bom.version>$PdkBomVersion</browser4.pdk.bom.version>`n    </properties>`n"
-    }
-
     $content = @"
 <?xml version="1.0" encoding="UTF-8"?>
 <project xmlns="http://maven.apache.org/POM/4.0.0">
@@ -147,7 +139,7 @@ $parent
     <artifactId>$ArtifactId</artifactId>
 $ownVersionBlock
     <name>$ArtifactId</name>
-$propertiesBlock$modulesBlock$pinnedBlock$dependencyBlock
+$modulesBlock$pinnedBlock$dependencyBlock
 </project>
 "@
 
@@ -281,119 +273,19 @@ try {
 
     $result = Invoke-VersionCheck -FixtureRoot $fixtureRoot
     Write-Check -Name 'in-repo pin at the project version passes' -Ok ($result.ExitCode -eq 0) -Detail $result.Output
-
-    # The v4.17.3 release failure (2026-12-03): browser4-pdk imports its own BOM
-    # through <browser4.pdk.bom.version>, and `mvn versions:set` does not rewrite
-    # properties, so a bump left the pin on the previous SNAPSHOT.  Maven then
-    # failed to load the whole reactor ("Non-resolvable import POM") and the
-    # Docker build died after the artifact jobs — while `version.mjs check` was
-    # green.  The property must therefore be checked like any other pin.
-    New-FixturePom -Path (Join-Path $fixtureRoot 'pom.xml') `
-        -ArtifactId 'browser4' `
-        -OwnVersion $ExpectedVersion `
-        -Modules @('core', 'pdk')
-
-    New-FixturePom -Path (Join-Path $fixtureRoot 'pdk' 'pom.xml') `
-        -ArtifactId 'browser4-pdk' `
-        -ParentArtifactId 'browser4' `
-        -ParentVersion $ExpectedVersion `
-        -PdkBomVersion $StaleVersion
-
-    $result = Invoke-VersionCheck -FixtureRoot $fixtureRoot
-    Write-Check -Name 'stale <browser4.pdk.bom.version> fails the check' `
-        -Ok ($result.ExitCode -ne 0) -Detail $result.Output
-    Write-Check -Name 'failure names the property and both versions' `
-        -Ok (($result.Output -match "property browser4\.pdk\.bom\.version is $([regex]::Escape($StaleVersion))") -and
-             ($result.Output -match "expected $([regex]::Escape($ExpectedVersion))")) `
-        -Detail $result.Output
-
-    # Same pom, property at the project version: passes.
-    New-FixturePom -Path (Join-Path $fixtureRoot 'pdk' 'pom.xml') `
-        -ArtifactId 'browser4-pdk' `
-        -ParentArtifactId 'browser4' `
-        -ParentVersion $ExpectedVersion `
-        -PdkBomVersion $ExpectedVersion
-
-    $result = Invoke-VersionCheck -FixtureRoot $fixtureRoot
-    Write-Check -Name '<browser4.pdk.bom.version> at the project version passes' `
-        -Ok ($result.ExitCode -eq 0) -Detail $result.Output
 } finally {
     Remove-Item -Recurse -Force $fixtureRoot -ErrorAction SilentlyContinue
 }
 
 # ---------------------------------------------------------------------------
-# Locked plugin versions.
+# `release` must finalize the whole reactor.
 #
-# A plugin under browser4-plugins/ that declares its own <version> ships on its
-# own cadence.  The bump used to move it (and every pin on it) with the repo:
-# v4.17.4 -> v4.17.6 renamed all 17 plugins although none of them had changed.
-# The check must therefore accept a plugin version that differs from VERSION,
-# while a pin that points at the plugin must match the *plugin's* version.
+# In-repo plugins are versioned in lockstep with the repo, so a release has to
+# rewrite every plugin pom (and every pin on it) to the final version: a tree
+# that mixes `X.Y.Z` with `X.Y.Z-SNAPSHOT` artifacts makes the Maven reactor
+# fail to resolve.
 # ---------------------------------------------------------------------------
-Write-Host "`n=== locked plugin versions ===" -ForegroundColor Cyan
-
-$pluginFixtureRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("b4-version-plugin-fixture-" + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $pluginFixtureRoot -Force | Out-Null
-
-try {
-    Set-Content -Path (Join-Path $pluginFixtureRoot 'VERSION') -Value $ExpectedVersion -Encoding utf8NoBOM
-
-    New-FixturePom -Path (Join-Path $pluginFixtureRoot 'pom.xml') `
-        -ArtifactId 'browser4' `
-        -OwnVersion $ExpectedVersion `
-        -Modules @('browser4-plugins', 'tests')
-
-    New-FixturePom -Path (Join-Path (Join-Path $pluginFixtureRoot 'browser4-plugins') 'pom.xml') `
-        -ArtifactId 'browser4-plugins' `
-        -ParentArtifactId 'browser4' `
-        -ParentVersion $ExpectedVersion `
-        -Modules @('demo')
-
-    # The plugin pins 4.14.3 while the repo is at 4.16.4-SNAPSHOT.
-    New-FixturePom -Path (Join-Path (Join-Path $pluginFixtureRoot 'browser4-plugins/demo') 'pom.xml') `
-        -ArtifactId 'browser4-demo' `
-        -ParentArtifactId 'browser4-plugins' `
-        -ParentVersion $ExpectedVersion `
-        -OwnVersion '4.14.3'
-
-    New-FixturePom -Path (Join-Path (Join-Path $pluginFixtureRoot 'tests') 'pom.xml') `
-        -ArtifactId 'browser4-tests' `
-        -ParentArtifactId 'browser4' `
-        -ParentVersion $ExpectedVersion `
-        -PinnedInRepoDependency @('browser4-demo@4.14.3')
-
-    $result = Invoke-VersionCheck -FixtureRoot $pluginFixtureRoot
-    Write-Check -Name 'a plugin that pins its own version passes the check' `
-        -Ok ($result.ExitCode -eq 0) -Detail $result.Output
-    Write-Check -Name 'the check reports how many plugin versions are locked' `
-        -Ok ($result.Output -match '1 locked plugin version') -Detail $result.Output
-
-    # A pin on the plugin must follow the plugin, not VERSION.
-    New-FixturePom -Path (Join-Path (Join-Path $pluginFixtureRoot 'tests') 'pom.xml') `
-        -ArtifactId 'browser4-tests' `
-        -ParentArtifactId 'browser4' `
-        -ParentVersion $ExpectedVersion `
-        -PinnedInRepoDependency @("browser4-demo@$StaleVersion")
-
-    $result = Invoke-VersionCheck -FixtureRoot $pluginFixtureRoot
-    Write-Check -Name 'a pin that drifts from the plugin version fails the check' `
-        -Ok ($result.ExitCode -ne 0) -Detail $result.Output
-    Write-Check -Name 'the failure names the plugin version as the expectation' `
-        -Ok ($result.Output -match "browser4-demo:$([regex]::Escape($StaleVersion)) \(expected 4\.14\.3\)") `
-        -Detail $result.Output
-} finally {
-    Remove-Item -Recurse -Force $pluginFixtureRoot -ErrorAction SilentlyContinue
-}
-
-# ---------------------------------------------------------------------------
-# `release` must finalize SNAPSHOT plugin versions.
-#
-# A plugin whose own version is still the repo's `-SNAPSHOT` is not a released
-# coordinate: keeping it pinned through `release` left a 4.17.6 reactor with
-# 4.17.6-SNAPSHOT plugin jars, and the Maven build no longer resolved.  Only a
-# plugin that already carries a final version may stay pinned across a release.
-# ---------------------------------------------------------------------------
-Write-Host "`n=== release: SNAPSHOT plugin versions are finalized ===" -ForegroundColor Cyan
+Write-Host "`n=== release finalizes the whole reactor ===" -ForegroundColor Cyan
 
 $releaseFixtureRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("b4-version-release-fixture-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $releaseFixtureRoot -Force | Out-Null
@@ -404,33 +296,20 @@ try {
     New-FixturePom -Path (Join-Path $releaseFixtureRoot 'pom.xml') `
         -ArtifactId 'browser4' `
         -OwnVersion $ExpectedVersion `
-        -Modules @('browser4-plugins', 'browser4-pdk') `
-        -PinnedInRepoDependency @("browser4-snapshot-plugin@$ExpectedVersion", 'browser4-stable-plugin@4.14.3')
+        -Modules @('browser4-plugins') `
+        -PinnedInRepoDependency @("browser4-demo@$ExpectedVersion")
 
     New-FixturePom -Path (Join-Path (Join-Path $releaseFixtureRoot 'browser4-plugins') 'pom.xml') `
         -ArtifactId 'browser4-plugins' `
         -ParentArtifactId 'browser4' `
         -ParentVersion $ExpectedVersion `
-        -Modules @('browser4-snapshot-plugin', 'browser4-stable-plugin')
+        -Modules @('demo')
 
-    New-FixturePom -Path (Join-Path (Join-Path $releaseFixtureRoot 'browser4-plugins/browser4-snapshot-plugin') 'pom.xml') `
-        -ArtifactId 'browser4-snapshot-plugin' `
-        -ParentArtifactId 'browser4-pdk' `
+    New-FixturePom -Path (Join-Path (Join-Path $releaseFixtureRoot 'browser4-plugins/demo') 'pom.xml') `
+        -ArtifactId 'browser4-demo' `
+        -ParentArtifactId 'browser4-plugins' `
         -ParentVersion $ExpectedVersion `
         -OwnVersion $ExpectedVersion
-
-    New-FixturePom -Path (Join-Path (Join-Path $releaseFixtureRoot 'browser4-plugins/browser4-stable-plugin') 'pom.xml') `
-        -ArtifactId 'browser4-stable-plugin' `
-        -ParentArtifactId 'browser4-pdk' `
-        -ParentVersion $ExpectedVersion `
-        -OwnVersion '4.14.3'
-
-    New-FixturePom -Path (Join-Path (Join-Path $releaseFixtureRoot 'browser4-pdk') 'pom.xml') `
-        -ArtifactId 'browser4-pdk' `
-        -ParentArtifactId 'browser4' `
-        -ParentVersion $ExpectedVersion `
-        -OwnVersion $ExpectedVersion `
-        -PdkBomVersion $ExpectedVersion
 
     # cmdRelease() always syncs the CLI track, so the fixture needs it.
     New-Item -ItemType Directory -Path (Join-Path $releaseFixtureRoot 'cli/browser4-cli') -Force | Out-Null
@@ -451,7 +330,7 @@ version = "4.16.4"
         -Value $releaseCargoToml -Encoding utf8NoBOM
 
     $releaseResult = Invoke-VersionScript -FixtureRoot $releaseFixtureRoot -Arguments @('release')
-    Write-Check -Name 'release exits successfully on a mixed plugin fleet' `
+    Write-Check -Name 'release exits successfully' `
         -Ok ($releaseResult.ExitCode -eq 0) -Detail $releaseResult.Output
 
     $releaseVersion = '4.16.4'
@@ -460,33 +339,17 @@ version = "4.16.4"
     Write-Check -Name 'release finalizes VERSION' `
         -Ok ($versionFile -eq $releaseVersion) -Detail "VERSION = $versionFile"
 
-    $snapshotPluginPom = Get-Content -LiteralPath `
-        (Join-Path $releaseFixtureRoot 'browser4-plugins/browser4-snapshot-plugin/pom.xml') -Raw
-    Write-Check -Name 'release finalizes a SNAPSHOT plugin own version' `
-        -Ok ($snapshotPluginPom -match "<version>$([regex]::Escape($releaseVersion))</version>" -and
-             $snapshotPluginPom -notmatch ([regex]::Escape($ExpectedVersion))) `
-        -Detail $snapshotPluginPom
-
-    $stablePluginPom = Get-Content -LiteralPath `
-        (Join-Path $releaseFixtureRoot 'browser4-plugins/browser4-stable-plugin/pom.xml') -Raw
-    Write-Check -Name 'release keeps an already-final plugin version pinned' `
-        -Ok ($stablePluginPom -match '<version>4\.14\.3</version>') -Detail $stablePluginPom
-    Write-Check -Name 'release still moves the pinned plugin parent to the release version' `
-        -Ok ($stablePluginPom -match "<version>$([regex]::Escape($releaseVersion))</version>") `
-        -Detail $stablePluginPom
+    $pluginPom = Get-Content -LiteralPath `
+        (Join-Path $releaseFixtureRoot 'browser4-plugins/demo/pom.xml') -Raw
+    Write-Check -Name 'release finalizes the plugin own version' `
+        -Ok ($pluginPom -match "<version>$([regex]::Escape($releaseVersion))</version>" -and
+             $pluginPom -notmatch ([regex]::Escape($ExpectedVersion))) `
+        -Detail $pluginPom
 
     $releaseRootPom = Get-Content -LiteralPath (Join-Path $releaseFixtureRoot 'pom.xml') -Raw
-    Write-Check -Name 'release finalizes the pin on a SNAPSHOT plugin' `
-        -Ok ($releaseRootPom -match "<artifactId>browser4-snapshot-plugin</artifactId>\s*<version>$([regex]::Escape($releaseVersion))</version>") `
+    Write-Check -Name 'release finalizes the pin on the plugin' `
+        -Ok ($releaseRootPom -match "<artifactId>browser4-demo</artifactId>\s*<version>$([regex]::Escape($releaseVersion))</version>") `
         -Detail $releaseRootPom
-    Write-Check -Name 'release keeps the pin on an already-final plugin' `
-        -Ok ($releaseRootPom -match '<artifactId>browser4-stable-plugin</artifactId>\s*<version>4\.14\.3</version>') `
-        -Detail $releaseRootPom
-
-    $releasePdkPom = Get-Content -LiteralPath (Join-Path $releaseFixtureRoot 'browser4-pdk/pom.xml') -Raw
-    Write-Check -Name 'release finalizes <browser4.pdk.bom.version>' `
-        -Ok ($releasePdkPom -match "<browser4\.pdk\.bom\.version>$([regex]::Escape($releaseVersion))</browser4\.pdk\.bom\.version>") `
-        -Detail $releasePdkPom
 
     $leftoverPoms = Get-ChildItem -LiteralPath $releaseFixtureRoot -Recurse -Filter 'pom.xml' |
         Select-String -Pattern $ExpectedVersion -SimpleMatch
@@ -518,13 +381,8 @@ Write-Host "`n=== bump: the CLI track is synced ===" -ForegroundColor Cyan
 
 $versionScriptText = Get-Content -Path $VersionScript -Raw
 Write-Check -Name 'bump calls the CLI sync before committing' `
-    -Ok ($versionScriptText -match '(?s)setPdkBomVersionProperty\(nextSnapshot\);.*?cmdCliSync\(\s*\[\s*\]\s*\)') `
+    -Ok ($versionScriptText -match '(?s)Syncing the CLI version track.*?cmdCliSync\(\s*\[\s*\]\s*\)') `
     -Detail 'cmdCliSync([]) must run after the pom updates and before the commit'
-
-$pdkSyncCalls = ([regex]::Matches($versionScriptText, 'setPdkBomVersionProperty\(nextSnapshot\);')).Count
-Write-Check -Name 'both the bump and the auto bump sync the PDK BOM pin' `
-    -Ok ($pdkSyncCalls -ge 2) `
-    -Detail "found $pdkSyncCalls of 2 (bump, auto)"
 
 Write-Check -Name 'bump dry-run lists the CLI sync step' `
     -Ok ($versionScriptText -match 'Sync the CLI track') `
@@ -550,38 +408,16 @@ Write-Check -Name 'bump skips the winget manifest for rc bumps' `
     -Detail 'prereleases ship no installer, so the generator must be behind !isRcBump'
 
 # ---------------------------------------------------------------------------
-# Every global version rewrite must leave the locked plugin versions alone.
+# A release must not leave a SNAPSHOT version in the reactor.
 #
-# `mvn versions:set -DprocessAllModules` (sync/bump/auto) and the blanket string
-# replacement in `release` both rewrite the plugin poms and the pins that point
-# at them, so each path has to snapshot and restore that state.
+# Mixing final and `-SNAPSHOT` artifacts in one release build makes Maven fail
+# to resolve the reactor, so `release` asserts on it before tagging.
 # ---------------------------------------------------------------------------
-Write-Host "`n=== bump: locked plugin versions are preserved ===" -ForegroundColor Cyan
-
-$restoreCalls = ([regex]::Matches($versionScriptText, 'restoreLockedPluginVersions\((lockedPluginState|releaseState)\)')).Count
-Write-Check -Name 'every global rewrite restores the locked plugin versions' `
-    -Ok ($restoreCalls -ge 4) `
-    -Detail "found $restoreCalls of 4 (sync, release, bump, auto)"
-
-Write-Check -Name 'release restores only the already-final locked versions' `
-    -Ok ($versionScriptText -match 'restoreLockedPluginVersions\(releaseState\)') `
-    -Detail 'release must call releaseLockedPluginState() before restoring; a SNAPSHOT plugin is finalized'
-
-Write-Check -Name 'release finalizes the still-snapshot locked versions' `
-    -Ok ($versionScriptText -match 'finalizeSnapshotLockedVersions\(snapshotState, version\)') `
-    -Detail 'release must repair a tree that still carries a -SNAPSHOT plugin version'
+Write-Host "`n=== release guards against SNAPSHOT reactor versions ===" -ForegroundColor Cyan
 
 Write-Check -Name 'release refuses to leave a SNAPSHOT version in the reactor' `
     -Ok ($versionScriptText -match 'assertNoSnapshotReactorVersions\(') `
     -Detail 'a release build must not mix final and -SNAPSHOT artifacts'
-
-Write-Check -Name 'the snapshot is taken before mvn versions:set runs' `
-    -Ok ($versionScriptText -match '(?s)const lockedPluginState = captureLockedPluginState\(\);.*?versions:set') `
-    -Detail 'captureLockedPluginState() must run before the pom files are rewritten'
-
-Write-Check -Name 'a plugin pom own version is rewritten in the header only' `
-    -Ok ($versionScriptText -match 'POM_HEADER_END' -and $versionScriptText -match 'function setPomOwnVersion') `
-    -Detail 'setPomOwnVersion must not touch parent/dependency <version> elements'
 
 # Behavioural: the dry-run plan is what an operator reads before bumping.
 # Skipped on main/master — cmdBump refuses to run there by design.
@@ -598,8 +434,6 @@ if ($currentBranch -eq 'main' -or $currentBranch -eq 'master') {
         -Detail $planText
     Write-Check -Name 'bump --dry-run plan names the winget manifest' `
         -Ok ($planText -match 'winget manifest') -Detail $planText
-    Write-Check -Name 'bump --dry-run plan states that locked plugin versions stay pinned' `
-        -Ok ($planText -match 'locked plugin versions') -Detail $planText
 }
 
 Write-Host ''

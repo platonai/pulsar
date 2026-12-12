@@ -184,7 +184,7 @@
             <dependency>
                 <groupId>ai.platon.pulsar</groupId>
                 <artifactId>browser4-behavior-ghostcursor</artifactId>
-                <version>4.17.6-SNAPSHOT</version>
+                <version>4.17.7-SNAPSHOT</version>
             </dependency>
 
             <dependency>

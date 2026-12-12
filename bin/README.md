@@ -199,21 +199,13 @@ Browser4 uses a single VERSION file as the source of truth across all modules.
   depends on `${project.version}` — as the 2026-11-08 nightly did after a
   maintenance-branch merge. Runs in `ci.yml` and `nightly.yml` before the build.
 
-**Locked plugin versions:**
+**Plugin versions follow the repo version:**
 
-A plugin under `browser4-plugins/` that declares its own `<version>` owns that
-version — it only moves when the plugin code changes. The version-changing
-commands (`sync`, `bump`, `auto`, `release`) snapshot those values and every pin
-that points at such a plugin (root `dependencyManagement`, the PDK BOM, test
-pins) and restore them after the global rewrite, so a repo bump no longer
-renames all 17 plugins. `check` accepts a plugin version that differs from
-`VERSION`, but a pin on a plugin must match the plugin's own version.
-
-`release` only restores versions that are already **final**. A plugin still on
-`X.Y.Z-SNAPSHOT` is finalized with the rest of the reactor (`X.Y.Z`): a release
-must not ship SNAPSHOT-named artifacts or mix them with final ones, and
-`release` fails loudly if any reactor pom still carries `-SNAPSHOT` afterwards.
-Only the already-released plugin versions (`4.14.3`, …) stay pinned.
+Plugins under `browser4-plugins/` inherit their version from the reactor (their
+pom has no `<version>` of its own), so `sync`, `bump`, `auto` and `release`
+move them together with the rest of the project. Root `dependencyManagement`
+pins them at `${project.version}`. `release` fails loudly if any reactor pom
+still carries `-SNAPSHOT` after the rewrite.
 
 Replaces the previous `version.sh`, `version.ps1`, `bump-version.ps1`,
 `bump-version-patch.ps1`, `update-versions.sh`, and `sync-version.js` scripts.

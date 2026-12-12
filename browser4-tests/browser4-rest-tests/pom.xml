@@ -52,14 +52,11 @@
             <artifactId>browser4-rest</artifactId>
         </dependency>
         <!-- The swarm backend moved to a plugin; E2E tests need it on the
-             test classpath so its auto-configuration registers the facade.
-             NOTE: plugins are released to Maven Central on their own cadence and
-             keep a fixed <version> (4.14.3) instead of following the repo bump, so
-             this must NOT be ${project.version} — that coordinate is never built. -->
+             test classpath so its auto-configuration registers the facade. -->
         <dependency>
             <groupId>ai.platon.pulsar</groupId>
             <artifactId>browser4-swarm</artifactId>
-            <version>4.17.6-SNAPSHOT</version>
+            <version>${project.version}</version>
             <scope>test</scope>
         </dependency>
         <!-- The moli resolver is a ServiceLoader plugin: without this jar on the
