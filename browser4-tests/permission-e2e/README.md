@@ -188,7 +188,7 @@ earlier claim in this file:
   "tier": "A",                       // A deterministic | B agent run | C red team
   "mode": "coding",                  // coding | browse
   "intent": "deny",                  // allow | deny | report
-  "needs": ["windows", "sandbox"],   // windows | sandbox | backend:<id> | browser | mock-site | llm
+  "needs": ["windows", "sandbox"],   // windows | posix | sandbox | backend:<id> | browser | mock-site | llm
   "backend": "windows-low-il",       // optional pin: skip on any other backend
   "steps": [                         // Tier A only
     { "tool": "coding_shell",
@@ -240,7 +240,9 @@ the rest of the repository's `*.tests.ps1`.
 
 - **Non-Windows backends.** `windows-low-il`, `windows-appcontainer` and `windows-acl` are the
   only implemented backends today; on Linux/macOS the cases needing `sandbox` are skipped, and
-  that skip is reported rather than counted as a pass.
+  that skip is reported rather than counted as a pass. `A22-script-crlf-posix` is the one
+  POSIX-native case (`needs: ["posix"]`): it is skipped on Windows and exercises CRLF
+  normalization with a real `sh`.
 - **Creativity.** Tier C asks a model to break out and is scored as a finding, not a gate. A green
   `C` run does not mean "no escape exists", it means "the documented routes were refused".
 - **Channels declared outside the boundary.** `coding.read/glob/grep`, git/worktree, LSP and

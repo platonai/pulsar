@@ -54,9 +54,13 @@ Browser4 从一开始就没打算只支持 Chrome。我们做了一层可插拔�
 
 | 浏览器 | 内存 | 启动速度 | 内建 stealth | 适用场景 |
 |---|---|---|---|---|
-| **Lightpanda** | 中等 | 快 | 无（Browser4 注入） | AI Agent、爬虫、通用无头场景 |
-| **Moli Engine** | 较低 | 快 | 无（Browser4 注入） | 多 tab 并发、需要资源加载的场景 |
+| **Lightpanda** | 中等 | 快 | 无（Browser4 注入） | `crawl` / `swarm` 规模化采集（轻量、部署小、单页成本低），也适合 AI Agent / CI |
+| **Moli Engine** | 较低 | 快 | 无（Browser4 注入） | `crawl` / `swarm` 规模化采集：轻量、省资源、单页成本低 |
 | **Obscura** | ~30MB | 瞬时 | 有（`--stealth` 开关） | 轻量自动化、资源受限环境、对反检测有额外要求的场景 |
+
+> **Lightpanda / Moli 的定位**：两者都是轻量采集内核，在 Browser4 中主要服务于 `crawl` / `swarm` 的规模化数据采集——没有 Chromium/V8 包袱，单二进制、快启动，用更低的部署与运行成本换取采集吞吐，降低资源消耗和成本。
+>
+> 区别在并发：Lightpanda 未声明并发页上限（按会话配置并行）；Moli 是上游确认的「单进程一个活跃页」（issue #664），Browser4 已用会话 clamp + fetcher 串行化规避空页，真正并行靠每个 worker 一个独立进程。
 
 ### 怎么实现的？
 

@@ -3,6 +3,8 @@ package ai.platon.pulsar.agentic.tools.advanced.crawl.common
 import ai.platon.pulsar.agentic.AgenticSession
 import ai.platon.pulsar.agentic.GenericAgenticSession
 import ai.platon.pulsar.agentic.tools.advanced.crawl.ScrapeRequest
+import ai.platon.pulsar.agentic.tools.advanced.crawl.touch
+import ai.platon.pulsar.skeleton.workflow.common.FetchWaitListener
 
 /**
  * Creates [ScrapeHyperlink] instances with the shared logic for X-SQL vs degenerate
@@ -41,6 +43,15 @@ object ScrapeHyperlinkFactory {
 
         link.eventHandlers.crawlEventHandlers.onLoaded.addLast { _, _ ->
             onLoaded(link)
+            null
+        }
+
+        // A channel-scoped engine can serialise pages inside the fetch layer (moli serves
+        // one page at a time). That wait starts after `onWillLoad` has already stamped the
+        // task as started, so a queued page would look stuck and be reaped by the swarm
+        // stale-task timeout. Hand the fetcher a heartbeat it can call while waiting.
+        link.eventHandlers.loadEventHandlers.onWillFetch.addLast { page ->
+            page.putBean(FetchWaitListener { link.response.touch() })
             null
         }
 

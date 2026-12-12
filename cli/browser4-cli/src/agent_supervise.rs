@@ -75,6 +75,54 @@ pub(crate) struct RepairView {
     pub(crate) exhausted: bool,
 }
 
+/// The question a run is blocked on (`system.askUser`), carried as `pendingQuestion`.
+///
+/// The status word stays `running` while the agent waits, so this view is the only thing
+/// that distinguishes "waiting for the operator" from "slow" in the panel.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct QuestionView {
+    pub(crate) question_id: String,
+    pub(crate) question: String,
+    pub(crate) options: Vec<String>,
+    pub(crate) allow_free_text: bool,
+    pub(crate) expires_at: Option<String>,
+}
+
+/// Parse `pendingQuestion` from a status envelope.
+fn parse_question(value: &Value) -> Option<QuestionView> {
+    let object = value.as_object()?;
+    let question_id = object
+        .get("questionId")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    Some(QuestionView {
+        question_id: question_id.to_string(),
+        question: object
+            .get("question")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string(),
+        options: object
+            .get("options")
+            .and_then(|v| v.as_array())
+            .map(|options| {
+                options
+                    .iter()
+                    .filter_map(|option| option.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        allow_free_text: object
+            .get("allowFreeText")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true),
+        expires_at: object
+            .get("expiresAt")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+    })
+}
+
 /// What the step log says about the cursor the reader is on.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct WindowView {
@@ -111,6 +159,8 @@ pub(crate) struct Supervision {
     /// backend — the panel then simply omits the line.
     pub(crate) goal: Option<crate::agent_goal::GoalView>,
     pub(crate) pending_access: Vec<PendingAccess>,
+    /// The question the run is blocked on (`system.askUser`), when it is waiting.
+    pub(crate) pending_question: Option<QuestionView>,
     /// The newest decision steps, oldest first (`type`, one-line summary).
     pub(crate) recent_decisions: Vec<(String, String)>,
 }
@@ -119,6 +169,35 @@ impl Supervision {
     /// True for a task that will not produce anything else.
     pub(crate) fn is_terminal(&self) -> bool {
         self.is_done || TERMINAL_STATUSES.contains(&self.status.as_str())
+    }
+
+    /// The client-side "waiting for a human" projection shared with `agent status` and
+    /// `agent run --wait` / `--follow`.
+    ///
+    /// The panel already holds both facts (the status envelope's `pendingQuestion` and the
+    /// access view's pending list); folding them through the one shared view keeps the
+    /// wording, counts and action hints identical on every surface.
+    pub(crate) fn waiting_view(&self) -> crate::agent_waiting::WaitingView {
+        let mut approvals = self
+            .pending_access
+            .iter()
+            .map(|pending| crate::agent_waiting::WaitingApproval {
+                request_id: pending.request_id.clone(),
+            })
+            .collect::<Vec<_>>();
+        // The same stable order `WaitingView::parse` guarantees, so the hint names the same
+        // request on every refresh even though the queue is a hash map server-side.
+        approvals.sort_by(|a, b| a.request_id.cmp(&b.request_id));
+        crate::agent_waiting::WaitingView {
+            question: self.pending_question.as_ref().map(|question| {
+                crate::agent_waiting::WaitingQuestion {
+                    question_id: question.question_id.clone(),
+                    question: question.question.clone(),
+                    options: question.options.clone(),
+                }
+            }),
+            approvals,
+        }
     }
 }
 
@@ -166,6 +245,9 @@ pub(crate) fn parse_status_envelope(body: &str) -> Result<Supervision, String> {
         goal: value
             .get("goal")
             .and_then(crate::agent_goal::parse_goal),
+        // A run waiting on `system.askUser`: present only while a question is pending, so an
+        // absent field (not a `waiting` status) is what says "not blocked on the operator".
+        pending_question: value.get("pendingQuestion").and_then(parse_question),
         ..Default::default()
     })
 }
@@ -543,19 +625,24 @@ pub(crate) fn render(supervision: &Supervision) -> Vec<String> {
             supervision.nudges
         ));
     }
-    if !supervision.pending_access.is_empty() {
-        let first = &supervision.pending_access[0];
-        let mut line = format!(
-            "  access   ⏸ {} pending · {} {} ({})",
-            supervision.pending_access.len(),
-            first.effect,
-            first.target,
-            first.request_id
-        );
-        if let Some(id) = Some(first.request_id.as_str()).filter(|id| !id.is_empty()) {
-            line.push_str(&format!(" — /approve {id} in `agent run -i`"));
+    // One line for both channels: a question (`system.askUser`) and pending approvals are
+    // separate on the wire but mean the same thing to the operator — the run is parked on a
+    // human — so they are never reported as two competing sections. A finished task keeps its
+    // last snapshot for reading, but nobody can answer it.
+    let waiting = supervision.waiting_view();
+    if !waiting.is_idle() && !supervision.is_terminal() {
+        lines.push(format!("  waiting  ⏸ {}", waiting.summary()));
+        if let Some(question) = &supervision.pending_question {
+            let mut detail = format!("             question: {}", truncate(&question.question, 160));
+            if !question.options.is_empty() {
+                detail.push_str(&format!(" [options: {}]", question.options.join(" | ")));
+            }
+            if let Some(expires_at) = &question.expires_at {
+                detail.push_str(&format!(" · expires {expires_at}"));
+            }
+            lines.push(detail);
         }
-        lines.push(line);
+        lines.push(format!("             {}", waiting.actions(&supervision.task_id)));
     }
     if let Some(detail) = &supervision.failure_detail {
         lines.push(format!("  failure  {}", failure_detail_line(detail)));
@@ -682,17 +769,14 @@ fn failure_detail_line(detail: &Value) -> String {
 /// What the operator can do next, from the task's own state.
 fn next_line(supervision: &Supervision) -> String {
     let id = &supervision.task_id;
+    // Unblocking hints live on the `waiting` line above (one place, both channels); this line
+    // only names what to do with the task itself.
     let mut actions = vec![format!("agent result {id}")];
     if supervision.is_terminal() {
         if supervision.resumable == Some(true) {
             actions.push(format!("agent run --resume {id}"));
         }
     } else {
-        if !supervision.pending_access.is_empty() {
-            if let Some(first) = supervision.pending_access.first() {
-                actions.push(format!("/approve {} (in agent run -i)", first.request_id));
-            }
-        }
         actions.push(format!("agent run --follow  # live steps for {id}"));
         actions.push(format!("agent cancel {id}"));
     }
@@ -783,6 +867,13 @@ pub(crate) fn to_json(supervision: &Supervision) -> Value {
             "exhausted": repair.exhausted,
         })),
         "nudges": supervision.nudges,
+        "pendingQuestion": supervision.pending_question.as_ref().map(|question| json!({
+            "questionId": question.question_id,
+            "question": question.question,
+            "options": question.options,
+            "allowFreeText": question.allow_free_text,
+            "expiresAt": question.expires_at,
+        })),
         "access": {
             "pending": supervision.pending_access.iter().map(|pending| json!({
                 "requestId": pending.request_id,
@@ -908,9 +999,32 @@ mod tests {
         );
 
         let lines = render(&supervision).join("\n");
-        assert!(lines.contains("access   ⏸ 1 pending · fs.write /etc/hosts (req-1)"), "{lines}");
+        assert!(lines.contains("waiting  ⏸ 1 pending approval"), "{lines}");
+        assert!(lines.contains("/approve req-1 in `agent run -i`"), "{lines}");
+    }
+
+    #[test]
+    fn a_question_and_approvals_share_one_waiting_line() {
+        let mut supervision = status(
+            r#"{"taskId":"t7","status":"running","statusCode":200,
+                "pendingQuestion":{"questionId":"q-1","question":"Which city?",
+                  "options":["Beijing","Shanghai"]}}"#,
+        );
+        apply_access(
+            &mut supervision,
+            r#"{"taskId":"t7","pending":[
+                 {"requestId":"req-2","effect":"fs.write","target":"src"},
+                 {"requestId":"req-1","effect":"fs.exec","target":"npm"}],"grants":[]}"#,
+        );
+
+        let lines = render(&supervision).join("\n");
+        assert!(lines.contains("waiting  ⏸ 1 question, 2 pending approvals"), "{lines}");
+        assert!(lines.contains("question: Which city? [options: Beijing | Shanghai]"), "{lines}");
+        assert!(lines.contains("agent answer t7 --question-id q-1"), "{lines}");
         assert!(lines.contains("/approve req-1"), "{lines}");
-        assert!(lines.contains("/approve req-1 (in agent run -i)"), "{lines}");
+        assert!(lines.contains("(+1 more)"), "{lines}");
+        assert!(!lines.contains("  ask      "), "the old per-channel line must be gone:\n{lines}");
+        assert!(!lines.contains("  access   "), "the old per-channel line must be gone:\n{lines}");
     }
 
     #[test]

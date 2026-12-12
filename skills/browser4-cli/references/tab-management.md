@@ -102,7 +102,7 @@ Tabs opened through the previous connection stay open in Chrome but leave `tab l
 | `tab list` shows 1 tab after closing the last one | Chrome keeps at least one tab open, so a replacement appears (see [tabs.md](tabs.md)) | Expected behavior — not an error |
 | Tabs missing after re-attach | New connection = new tab scope | Re-open via `tab new`, or use a named session (`-s <name>`) |
 | "Stale" in `list` for extension sessions | All tabs closed; session lost its connection | Reconnect with `attach --extension` |
-| Refs fail after `tab select` | The active page context changed | Re-snapshot before interacting — see [SKILL.md §5](../SKILL.md#5-critical-warnings) |
+| Refs fail after `tab select` | The active page context changed | Re-snapshot before interacting — see [SKILL.md §2](../SKILL.md#2-key-concepts) |
 
 ## See Also
 

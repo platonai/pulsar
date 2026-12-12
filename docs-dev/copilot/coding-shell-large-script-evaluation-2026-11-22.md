@@ -179,3 +179,14 @@ body 只是一个带引号的参数，所以几乎零成本。
 `command.length / 耗时 / exit / result 头尾`。本次三组探针（长度扫描、逐行校验成本、落盘 A/B）
 均在 `browser4-coding` 模块内以 `mvn -o -pl browser4-coding test -Dtest=ShellLargeScriptProbeTest`
 跑完即删除，未进入版本库。
+
+## 6. 实现状态（2026-12-11）
+
+“落盘再执行”已收敛为一次调用：`coding.shell(script=…, scriptPath=…, interpreter=…)`
+（CLI：`code shell --script/--script-file/--script-path/--interpreter`）。脚本正文经
+`CodingAgentFileSystem.writeFile` 落盘（默认 `.b4scratch/shell-<id>.sh|.cmd`，不计入
+`filesChanged`），再由 `CodingAgentShell.executeFile` 以文件方式执行，命令串只含解释器与路径；
+多行与超长脚本因此整体执行。P0 的长度门同时落地：Windows > 7,500 字符或含换行、POSIX > 100,000
+字符的内联 `command` 在**执行前**显式拒绝，并提示改用 `script=`（`isAllowed`/`explain` 的策略
+语义不变）。P1（`isCommandOnPath` 缓存）与 P2/P3 仍为后续项。
+

@@ -169,14 +169,7 @@ function Find-LocalBinary {
 function Test-LocalBinary {
     param([string]$Path)
 
-    if (-not $Path -or -not (Test-Path $Path)) { return $false }
-
-    try {
-        $null = & $Path --version 2>&1
-        return ($LASTEXITCODE -eq 0)
-    } catch {
-        return $false
-    }
+    return ((Get-BinaryVersion -Path $Path) -ne "")
 }
 
 # ----------------------------------------------
@@ -219,6 +212,106 @@ function Write-WarnMsg {
     if (-not $Silent) { Write-Host "    [!] $Message" -ForegroundColor Yellow }
 }
 
+# -Silent promises to suppress non-error output only, so failures must not go
+# through the silenced helpers above.
+function Write-Fail {
+    param([string]$Message)
+    [Console]::Error.WriteLine($Message)
+}
+
+<#
+.SYNOPSIS
+  Run a native command and capture stdout, stderr and the exit code.
+  Start-Process redirects at the OS level, which is the only form that does not
+  trip PowerShell 5.1's native-stderr trap: with $ErrorActionPreference =
+  "Stop", ANY PowerShell-level stderr redirection on a native command (`2>&1`,
+  `2> file`, even `2> $null`) turns its stderr into a terminating
+  RemoteException.  That silently broke `-Silent` backend installs (the CLI
+  writes notes to stderr) and made version checks report "cannot run" for
+  binaries that merely print a warning.
+  Returns @{ Output; Error; ExitCode } with Output/Error trimmed.
+#>
+function Invoke-NativeCapture {
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [string[]]$Arguments = @()
+    )
+
+    $outFile = [System.IO.Path]::GetTempFileName()
+    $errFile = [System.IO.Path]::GetTempFileName()
+    try {
+        $startArgs = @{
+            FilePath               = $FilePath
+            NoNewWindow            = $true
+            Wait                   = $true
+            PassThru               = $true
+            RedirectStandardOutput = $outFile
+            RedirectStandardError  = $errFile
+        }
+        # Start-Process joins ArgumentList with spaces and adds no quoting, so
+        # an argument containing whitespace has to be quoted here.
+        if ($Arguments.Count -gt 0) {
+            $startArgs.ArgumentList = @($Arguments | ForEach-Object {
+                if ($_ -match '\s') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ }
+            })
+        }
+        $proc = Start-Process @startArgs
+
+        $out = ""
+        $err = ""
+        try { $out = Get-Content $outFile -Raw -ErrorAction Stop } catch { }
+        try { $err = Get-Content $errFile -Raw -ErrorAction Stop } catch { }
+        if ($null -eq $out) { $out = "" }
+        if ($null -eq $err) { $err = "" }
+
+        return [PSCustomObject]@{
+            Output   = $out.Trim()
+            Error    = $err.Trim()
+            ExitCode = $proc.ExitCode
+        }
+    } finally {
+        Remove-Item $outFile, $errFile -Force -ErrorAction SilentlyContinue
+    }
+}
+
+<#
+.SYNOPSIS
+  First line of `<Path> --version`, or "" when the binary cannot be executed.
+  Used both to prove a download runs and to compare an entry point against the
+  binary it should resolve to.
+#>
+function Get-BinaryVersion {
+    param([string]$Path)
+
+    if (-not $Path -or -not (Test-Path $Path)) { return "" }
+
+    try {
+        $result = Invoke-NativeCapture -FilePath $Path -Arguments @('--version')
+    } catch {
+        return ""
+    }
+    if ($result.ExitCode -ne 0) { return "" }
+
+    $first = ($result.Output -split "`r?`n")[0]
+    if ($null -eq $first) { return "" }
+    return $first.Trim()
+}
+
+<#
+.SYNOPSIS
+  First candidate name that exists in the install directory -- the entry point
+  PATH resolves, in PATHEXT order on Windows.
+#>
+function Get-InstalledEntryPath {
+    param([string]$InstallDir, [string[]]$CandidateNames)
+
+    foreach ($name in $CandidateNames) {
+        $candidate = Join-Path $InstallDir $name
+        if (Test-Path $candidate) { return $candidate }
+    }
+    return $null
+}
+
 # ----------------------------------------------
 # Detection
 # ----------------------------------------------
@@ -227,7 +320,10 @@ function Get-PlatformKey {
     $arch = if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq [System.Runtime.InteropServices.Architecture]::Arm64) { "arm64" } else { "x64" }
 
     if ($script:OSWin) {
-        return "win32-$arch"
+        # Only 'browser4-cli-win32-x64.exe' is published (x86_64-pc-windows-gnu),
+        # and that build runs fine under Windows' x64 emulation on ARM.  Asking
+        # for win32-arm64 404s on every source, so Windows on ARM never installs.
+        return "win32-x64"
     }
     elseif ($script:OSMac) {
         return "darwin-$arch"
@@ -236,8 +332,8 @@ function Get-PlatformKey {
         # Detect musl
         $isMusl = $false
         try {
-            $lddOutput = ldd --version 2>&1
-            if ($lddOutput -match "musl") { $isMusl = $true }
+            $lddVersion = (Invoke-NativeCapture -FilePath 'ldd' -Arguments @('--version')).Output
+            if ($lddVersion -match "musl") { $isMusl = $true }
         } catch {
             if ((Test-Path "/lib/ld-musl-x86_64.so.1") -or (Test-Path "/lib/ld-musl-aarch64.so.1")) {
                 $isMusl = $true
@@ -450,6 +546,37 @@ function Invoke-Download {
 # Symlinks
 # ----------------------------------------------
 
+<#
+.SYNOPSIS
+  Remove a file, renaming it aside when it is locked.
+  Windows cannot delete a running executable but CAN rename it on the same
+  volume, which frees the name for a freshly created link.  Returning $false
+  means the name is still occupied and cannot be reclaimed.
+#>
+function Clear-LinkPath {
+    param([string]$Path)
+
+    if (-not (Test-Path $Path)) { return $true }
+
+    try {
+        Remove-Item $Path -Force -ErrorAction Stop
+        return $true
+    } catch {
+        # Locked (typically the currently-running browser4-cli.exe).
+        $oldPath = "$Path.old"
+        try {
+            if (Test-Path $oldPath) { Remove-Item $oldPath -Force -ErrorAction Stop }
+        } catch { }
+        try {
+            Move-Item $Path $oldPath -Force -ErrorAction Stop
+            Write-WarnMsg "Existing '$Path' is locked (it may be running); renamed it to '$oldPath'."
+            return $true
+        } catch {
+            return $false
+        }
+    }
+}
+
 function New-PlatformLink {
     param([string]$LinkPath, [string]$TargetName, [string]$DisplayName)
 
@@ -464,13 +591,38 @@ function New-PlatformLink {
 
     # Try hard link (Windows, same volume)
     if ($script:OSWin) {
+        $targetPath = Join-Path (Split-Path $LinkPath -Parent) $TargetName
         try {
-            $targetPath = Join-Path (Split-Path $LinkPath -Parent) $TargetName
             New-Item -ItemType HardLink -Path $LinkPath -Target $targetPath -Force -ErrorAction Stop | Out-Null
             Write-Check "Created hard link: $DisplayName -> $TargetName"
             return $true
         } catch {
-            # Hard link also failed -- create a .cmd wrapper as last resort
+            # Hard link failed -- the name may be held by a stale, locked copy.
+        }
+
+        # `browser4-cli upgrade` runs this script from the very executable it is
+        # replacing, so on Windows the old browser4-cli.exe is locked and can
+        # neither be deleted nor overwritten.  Rename it aside and retry: the
+        # running process keeps its inode, the name becomes reusable.
+        $cleared = Clear-LinkPath -Path $LinkPath
+        if ($cleared) {
+            try {
+                New-Item -ItemType SymbolicLink -Path $LinkPath -Target $TargetName -Force -ErrorAction Stop | Out-Null
+                Write-Check "Created symlink: $DisplayName -> $TargetName"
+                return $true
+            } catch { }
+            try {
+                New-Item -ItemType HardLink -Path $LinkPath -Target $targetPath -Force -ErrorAction Stop | Out-Null
+                Write-Check "Created hard link: $DisplayName -> $TargetName"
+                return $true
+            } catch { }
+        }
+
+        # A stale .exe outranks a .cmd wrapper (.EXE precedes .CMD in PATHEXT),
+        # so writing the wrapper next to it would silently leave the old binary
+        # in charge while this script reports success.  Fail loudly instead.
+        if (-not $cleared -and (Test-Path $LinkPath)) {
+            throw "Cannot replace '$LinkPath' -- it is locked and cannot be renamed. Close all browser4-cli processes and re-run the installer."
         }
 
         # Last resort: .cmd wrapper that forwards all arguments
@@ -501,7 +653,12 @@ function New-Symlinks {
     if ($DryRun) {
         Write-Step "[DRY-RUN] Would create link: $linkName -> $BinaryName"
     } else {
-        $null = New-PlatformLink -LinkPath $linkPath -TargetName $BinaryName -DisplayName $linkName
+        # This entry point is what PATH resolves, so failing to create it is a
+        # failed install -- never a warning followed by a green success line.
+        $linked = New-PlatformLink -LinkPath $linkPath -TargetName $BinaryName -DisplayName $linkName
+        if (-not $linked) {
+            throw "Could not create the '$linkName' entry point in '$InstallDir'. The binary is installed as '$BinaryName' but 'browser4-cli' will not resolve on PATH."
+        }
     }
 
     # 2) b4 -> browser4-cli-<platform> (only if b4 is our tool or doesn't exist)
@@ -536,7 +693,7 @@ function New-Symlinks {
             $b4Exists = $true
             # Check if it's ours by running --version
             try {
-                $b4Version = & b4 --version 2>&1
+                $b4Version = (Invoke-NativeCapture -FilePath 'b4' -Arguments @('--version')).Output
                 if ($b4Version -match "browser4-cli") {
                     $b4IsOurs = $true
                 }
@@ -557,7 +714,7 @@ function New-Symlinks {
             if (Test-Path $candidatePath -PathType Leaf) {
                 $b4Exists = $true
                 try {
-                    $b4Version = & $candidatePath --version 2>&1
+                    $b4Version = (Invoke-NativeCapture -FilePath $candidatePath -Arguments @('--version')).Output
                     if ($b4Version -match "browser4-cli") {
                         $b4IsOurs = $true
                     }
@@ -573,7 +730,7 @@ function New-Symlinks {
                     if (Test-Path $candidateWin -PathType Leaf) {
                         $b4Exists = $true
                         try {
-                            $b4Version = & $candidateWin --version 2>&1
+                            $b4Version = (Invoke-NativeCapture -FilePath $candidateWin -Arguments @('--version')).Output
                             if ($b4Version -match "browser4-cli") {
                                 $b4IsOurs = $true
                             }
@@ -736,7 +893,7 @@ function Install-Backend {
     if (-not $DryRun) {
         $statusOutput = ""
         try {
-            $statusOutput = (& $CliPath status 2>&1 | Out-String)
+            $statusOutput = (Invoke-NativeCapture -FilePath $CliPath -Arguments @('status')).Output
         } catch {
             # Binary missing or not runnable -- treat as "no backend yet".
             $statusOutput = ""
@@ -760,20 +917,26 @@ function Install-Backend {
 
     $backendOk = $false
     if ($Silent) {
-        $backendOutput = ""
+        # Capture instead of streaming (the caller asked for quiet), but read the
+        # real exit code: a `catch` here must never be paired with a stale
+        # $LASTEXITCODE, which reported success for a backend step that threw.
         try {
-            $backendOutput = (& $CliPath @backendArgs 2>&1 | Out-String)
+            $outcome = Invoke-NativeCapture -FilePath $CliPath -Arguments $backendArgs
+            $backendOk = ($outcome.ExitCode -eq 0)
+            $backendOutput = (@($outcome.Output, $outcome.Error) | Where-Object { $_ }) -join "`n"
         } catch {
+            $backendOk = $false
             $backendOutput = $_.Exception.Message
         }
-        $backendOk = ($LASTEXITCODE -eq 0)
         if ($backendOk) {
             Write-Check "Backend $action succeeded ($($backendArgs -join ' '))."
         } else {
             Write-WarnMsg "Backend $action failed ($($backendArgs -join ' ')). Retry with: browser4-cli $($backendArgs -join ' ')"
-            Write-Host $backendOutput -ForegroundColor Red
+            if ($backendOutput) { Write-Fail $backendOutput }
         }
     } else {
+        # Stream so a slow runtime download does not look hung.  No PowerShell
+        # redirection here, so the 5.1 native-stderr trap does not apply.
         & $CliPath @backendArgs
         $backendOk = ($LASTEXITCODE -eq 0)
         if ($backendOk) {
@@ -881,8 +1044,15 @@ function Main {
     $binaryPath = Join-Path $installDir $binaryName
 
     # -- Local binary discovery (bundled/sideload) --
+    # An explicit -Version must win over a binary sitting next to this script:
+    # preferring the local copy installed whatever stale build happened to be
+    # in the same folder and silently ignored the requested release.
     $useLocalBinary = $false
-    if (-not $SkipLocal) {
+    if ($SkipLocal) {
+        Write-Step "Skipping local binary check (-SkipLocal)"
+    } elseif ($Version) {
+        Write-Step "Skipping local binary check (-Version was given)"
+    } else {
         $localBinaryPath = Find-LocalBinary -BinaryName $binaryName
         if ($localBinaryPath) {
             Write-Step "Found local binary alongside script: $(Split-Path $localBinaryPath -Leaf)"
@@ -893,8 +1063,6 @@ function Main {
                 Write-WarnMsg "Local binary found but --version check failed -- will download instead"
             }
         }
-    } elseif ($SkipLocal) {
-        Write-Step "Skipping local binary check (-SkipLocal)"
     }
 
     # Skip download only when --skip-if-installed is set and binary already exists,
@@ -969,7 +1137,20 @@ Please check:
         Add-DirectoryToUserPath -Dir $installDir
     } elseif ($AddToPath -and -not $script:OSWin) {
         Write-Summary ""
-        $shellRc = if (Test-Path "$env:HOME/.zshrc") { "$env:HOME/.zshrc" } elseif (Test-Path "$env:HOME/.bashrc") { "$env:HOME/.bashrc" } elseif (Test-Path "$env:HOME/.bash_profile") { "$env:HOME/.bash_profile" } else { "$env:HOME/.profile" }
+        # Follow the login shell: a PATH line in another shell's rc file (a
+        # leftover ~/.zshrc on a bash box) leaves the command out of PATH while
+        # this script reports success.
+        $shellName = if ($env:SHELL) { Split-Path -Leaf $env:SHELL } else { "" }
+        $rcCandidates = @(switch ($shellName) {
+            "zsh"   { @("$env:HOME/.zshrc") }
+            "bash"  { @("$env:HOME/.bash_profile", "$env:HOME/.bashrc") }
+            default { @("$env:HOME/.zshrc", "$env:HOME/.bashrc", "$env:HOME/.bash_profile") }
+        })
+        $rcCandidates += "$env:HOME/.profile"
+        $shellRc = $rcCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+        if (-not $shellRc) {
+            $shellRc = if ($shellName -eq "zsh") { "$env:HOME/.zshrc" } else { "$env:HOME/.profile" }
+        }
         $pathLine = "export PATH=""$installDir`:`$PATH"""
         if (-not $DryRun) {
             if (-not (Select-String -Path $shellRc -Pattern [regex]::Escape($installDir) -ErrorAction SilentlyContinue)) {
@@ -985,28 +1166,39 @@ Please check:
         }
     }
 
-    # Verify.  A binary that cannot report its version is a failed install --
-    # report it red and exit non-zero instead of printing a green success line.
+    # Verify.  Checking only the platform binary is not an install check: PATH
+    # resolves `browser4-cli[.exe]`, so a stale entry point left in front of a
+    # fresh platform binary reports a successful upgrade while the old version
+    # keeps running (that is exactly how 4.17.4 -> 4.17.5 said "upgraded" and
+    # stayed at 4.17.4).  Verify the entry point itself, and that it agrees with
+    # the binary it should resolve to.
     Write-Summary ""
     $script:ExitCode = 0
     if (-not $DryRun) {
-        $versionOutput = ""
-        $versionOk = $false
-        try {
-            $versionOutput = (& $binaryPath --version 2>&1 | Out-String).Trim()
-            $versionOk = ($LASTEXITCODE -eq 0) -and ($versionOutput -match '\d')
-        } catch {
-            $versionOk = $false
-        }
+        $binaryVersion = Get-BinaryVersion -Path $binaryPath
+        $entryNames = if ($script:OSWin) { @('browser4-cli.exe', 'browser4-cli.cmd') } else { @('browser4-cli') }
+        $entryPath = Get-InstalledEntryPath -InstallDir $installDir -CandidateNames $entryNames
+        $entryVersion = if ($entryPath) { Get-BinaryVersion -Path $entryPath } else { "" }
 
-        if ($versionOk) {
-            Write-Summary "[v] browser4-cli installed successfully" -Color Green
-            Write-Summary "  Version: $versionOutput"
-        } else {
-            Write-Summary "[x] Installed $binaryPath but it cannot run:" -Color Red
-            Write-Summary "  $versionOutput"
-            Write-WarnMsg "The binary may be corrupt or built for a different platform. Delete it and re-run the installer."
+        if (-not $binaryVersion) {
+            Write-Fail "[x] Installed $binaryPath but it cannot run."
+            Write-Fail "    The binary may be corrupt or built for a different platform."
+            Write-Fail "    Delete it and re-run the installer."
             $script:ExitCode = 1
+        } elseif (-not $entryPath) {
+            Write-Fail "[x] '$($entryNames[0])' is missing from $installDir -- the command will not resolve on PATH."
+            Write-Fail "    The platform binary is installed as $binaryName."
+            $script:ExitCode = 1
+        } elseif ($entryVersion -ne $binaryVersion) {
+            Write-Fail "[x] The '$(Split-Path $entryPath -Leaf)' entry point does not run the installed binary."
+            Write-Fail "    Entry point: $entryVersion"
+            Write-Fail "    Installed:   $binaryVersion"
+            Write-Fail "    A stale copy is shadowing $binaryName; close all browser4-cli"
+            Write-Fail "    processes and re-run the installer."
+            $script:ExitCode = 1
+        } else {
+            Write-Summary "[v] browser4-cli installed successfully" -Color Green
+            Write-Summary "  Version: $binaryVersion"
         }
     } else {
         Write-Summary "[DRY-RUN] Installation plan complete" -Color Yellow

@@ -16,14 +16,14 @@
     <parent>
         <groupId>ai.platon.pulsar</groupId>
         <artifactId>browser4-pdk</artifactId>
-        <version>4.17.5-SNAPSHOT</version>
+        <version>4.17.7-SNAPSHOT</version>
         <relativePath>../../browser4-pdk/pom.xml</relativePath>
     </parent>
 
     <artifactId>browser4-browser-moli</artifactId>
 
     <!-- Locked plugin version; does not follow repo version bumps. -->
-    <version>4.17.5-SNAPSHOT</version>
+    <version>4.17.6-SNAPSHOT</version>
 
     <name>Browser4 Browser Moli</name>
     <description>
@@ -52,6 +52,25 @@
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter-params</artifactId>
+            <scope>test</scope>
+        </dependency>
+
+        <!-- NonChromiumBrowserSmokeTest launches all three non-Chromium engines
+             through DefaultBrowserFactory, and each resolver is discovered from
+             its own plugin jar. This module is the one that hosts that test (the
+             protocol module cannot depend on the plugins without a Maven cycle),
+             so the sibling resolver jars must be on the test classpath. The
+             engines skip gracefully when their binary is not installed. -->
+        <dependency>
+            <groupId>ai.platon.pulsar</groupId>
+            <artifactId>browser4-browser-lightpanda</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>ai.platon.pulsar</groupId>
+            <artifactId>browser4-browser-obscura</artifactId>
+            <version>${project.version}</version>
             <scope>test</scope>
         </dependency>
     </dependencies>

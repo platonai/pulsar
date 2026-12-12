@@ -23,6 +23,7 @@ import kotlin.io.path.*
  * | `DELETE` | `/api/skills/{id}`         | Uninstall a skill        |
  * | `POST`   | `/api/skills/{id}/reload`  | Reload a skill           |
  * | `GET`    | `/api/skills/drafts`       | List auto-generated drafts |
+ * | `GET`    | `/api/skills/drafts/{id}`  | Read one draft (with SKILL.md) |
  * | `POST`   | `/api/skills/drafts/{id}/promote` | Promote a draft into the registry |
  */
 @RestController
@@ -248,6 +249,17 @@ class SkillController(
         val drafts = skillService.listDrafts()
         logger.info("Listed {} skill draft(s)", drafts.size)
         return ResponseEntity.ok(drafts)
+    }
+
+    /**
+     * Get one auto-generated draft, including its `SKILL.md`, for review before promotion.
+     *
+     * @param id  the draft directory name (as returned by [listDrafts])
+     */
+    @GetMapping("/drafts/{id}")
+    fun getDraft(@PathVariable id: String): ResponseEntity<SkillService.DraftDetail> {
+        val draft = skillService.getDraft(id) ?: return ResponseEntity.notFound().build()
+        return ResponseEntity.ok(draft)
     }
 
     /**

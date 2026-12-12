@@ -1016,9 +1016,13 @@ $mvnCmd = Resolve-MavenCommand -repositoryRoot $repoRoot
 # runs `mvn install` before invoking this script and passes -SkipMavenInstall).
 if (-not $SkipMavenInstall) {
     Write-Host "Ensuring main modules are installed to ~/.m2 ..."
-    # GraalVM (JDK 25) defaults UseJVMCICompiler=true, which breaks the Kotlin
-    # compile/kapt daemon's RMI handshake ("Failed connecting to the daemon in
-    # 4 retries"). Fall back to in-process compilation in that case.
+    # GraalVM (JDK 25) defaults UseJVMCICompiler=true, which *can* break the
+    # Kotlin compile/kapt daemon's RMI handshake ("Failed connecting to the
+    # daemon in 4 retries").  Do not preemptively disable the daemon for that:
+    # in-process compilation costs 2-3 minutes on a clean build (measured on
+    # one machine: 404 s with the daemon vs ~550 s without).  Try the daemon
+    # first and retry once in-process when the install fails, mirroring
+    # cli/browser4-cli/src/daemon.rs.
     $mavenJdkIsGraalVm = (Get-JavaVersionText) -match 'GraalVM'
     # -Dmaven.jar.forceCreation=true is load-bearing, not belt-and-braces: the jar
     # plugin skips repackaging when it believes nothing changed, and it compares
@@ -1053,10 +1057,6 @@ if (-not $SkipMavenInstall) {
         '-T', '1C',
         '-pl', $unbundledPluginExclusions
     )
-    if ($mavenJdkIsGraalVm) {
-        Write-Host "GraalVM detected - disabling the Kotlin compiler daemon (in-process compilation)." -ForegroundColor Yellow
-        $installArgs += '-Dkotlin.compiler.daemon=false'
-    }
     if (-not $ShowMavenOutput) {
         $installArgs += '-q'
     }
@@ -1068,6 +1068,10 @@ if (-not $SkipMavenInstall) {
     & $mvnCmd clean -q -DskipTests
     if ($LASTEXITCODE -ne 0) { throw "Core modules clean failed with exit code $LASTEXITCODE" }
     & $mvnCmd @installArgs
+    if ($LASTEXITCODE -ne 0 -and $mavenJdkIsGraalVm) {
+        Write-Host "Maven install failed on GraalVM - retrying once with the Kotlin compiler daemon disabled (in-process compilation)." -ForegroundColor Yellow
+        & $mvnCmd @installArgs '-Dkotlin.compiler.daemon=false'
+    }
     if ($LASTEXITCODE -ne 0) { throw "Core modules install failed with exit code $LASTEXITCODE" }
 }
 
@@ -1539,6 +1543,7 @@ $localRepo = Resolve-MavenLocalRepository -mavenCommand $mvnCmd
 # Membership rules and the exclusion rationale live in the section comment above.
 $defaultBundledPlugins = @(
     'browser4-swarm',
+    'browser4-memory',
     'browser4-images',
     'browser4-markdown',
     'browser4-media',

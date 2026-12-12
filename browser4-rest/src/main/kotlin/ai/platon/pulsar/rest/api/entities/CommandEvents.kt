@@ -234,6 +234,46 @@ data class CommandInputResponse(
 )
 
 /**
+ * Body of `POST /api/commands/{id}/answer`: the operator's answer to a `system.askUser`
+ * question.
+ *
+ * @property questionId the question being answered; when supplied it must match the live
+ *   question, which is what stops a late answer from landing on a different question
+ * @property text the answer itself, verbatim; blank is rejected (`400`)
+ * */
+data class CommandAnswerRequest(
+    val questionId: String? = null,
+    val text: String = "",
+    /**
+     * Optional channel tag for the answered step (`cli`, `web`, `mcp`, `test`).
+     *
+     * The endpoint cannot infer it: the CLI and the console both call this REST route, and
+     * recording a CLI answer as `web` would misreport who unblocked the run. Omitted or
+     * unknown values fall back to `web`.
+     */
+    val source: String? = null,
+)
+
+/**
+ * Answer of `POST /api/commands/{id}/answer`.
+ *
+ * `answered=false` is not an HTTP error by itself: the question may have expired while the
+ * operator was typing (`409`), which is the same normal race as a steer arriving after the
+ * task finished.
+ *
+ * @property taskId the task the answer was aimed at
+ * @property answered true when the live question received it
+ * @property questionId the question the answer reached (or the one that no longer waits)
+ * @property reason why it was or was not accepted
+ * */
+data class CommandAnswerResponse(
+    val taskId: String,
+    val answered: Boolean,
+    val questionId: String? = null,
+    val reason: String? = null,
+)
+
+/**
  * The goal of one agent task (`GET /api/commands/{id}/goal`).
  *
  * Answering with the goal rather than with the whole status row means a client can ask

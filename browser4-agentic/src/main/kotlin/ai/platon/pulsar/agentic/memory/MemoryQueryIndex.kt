@@ -1,7 +1,7 @@
 package ai.platon.pulsar.agentic.memory
 
 /**
- * Disposable derived search index over the [AgentEventLog] (M2).
+ * Disposable derived search index over the L0 event log (M2).
  *
  * The index is NEVER authoritative: it can be rebuilt from the log at any
  * time, and a corrupt/missing index only degrades search (exact reads and the

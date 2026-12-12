@@ -33,7 +33,7 @@ use line_editor::{Console, Input};
 use crate::http::{
     cancel_command_task, get_agent_access_view, get_agent_access_view_with_timeout,
     get_command_events, get_command_goal, get_command_result, get_command_stats,
-    get_command_status, post_agent_access_decision, post_command_goal, send_command_input,
+    get_command_status, post_agent_access_decision, post_command_answer, post_command_goal, send_command_input,
 };
 use crate::agent_goal;
 
@@ -852,6 +852,12 @@ struct Renderer {
     /// silences them; the call numbering still advances so a re-enabled view is
     /// consistent.
     show_tool_calls: bool,
+    /// The `questionId` of the `system.askUser` question the run is waiting on.
+    ///
+    /// The status envelope carries it too, but the live view learns about it from the
+    /// `question.asked` step — keeping it here is what lets the prompt and `/answer`
+    /// agree on which question is current without an extra status poll.
+    pending_question: Option<String>,
 }
 
 /// How many model requests between two progress usage lines.
@@ -881,7 +887,13 @@ impl Renderer {
             verbose: false,
             show_intent: true,
             show_tool_calls: true,
+            pending_question: None,
         }
+    }
+
+    /// The question id the run is waiting on, when the live stream has seen one.
+    fn pending_question(&self) -> Option<&str> {
+        self.pending_question.as_deref()
     }
 
     fn elapsed(&self) -> String {
@@ -1185,6 +1197,84 @@ impl Renderer {
                 let tail = reason.map(|r| format!(" — {}", truncate(r, 140))).unwrap_or_default();
                 Some(format!(
                     "{}   🌐 browser channel: {action}{bound}{tail}",
+                    self.time_prefix()
+                ))
+            }
+            // `system.askUser` (query to the operator): a run waiting for an answer is
+            // `running`, so without these steps a live viewer would read the wait as a slow
+            // model. `question.asked` names the id `/answer` needs; the answered/expired
+            // steps clear the prompt state so a second question starts clean.
+            "question.asked" => {
+                let detail = event.detail.as_ref()?;
+                let question_id = detail
+                    .get("questionId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+                let question = detail
+                    .get("question")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+                self.pending_question = Some(question_id.to_string());
+                let options = detail
+                    .get("options")
+                    .and_then(|v| v.as_array())
+                    .map(|options| {
+                        options
+                            .iter()
+                            .filter_map(|option| option.as_str())
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                let choices = if options.is_empty() {
+                    String::new()
+                } else {
+                    format!(" [options: {}]", options.join(" | "))
+                };
+                Some(format!(
+                    "{}   ❓ waiting for an answer ({question_id}): {}{choices} — \
+                     /answer <text> (a plain line still steers the task)",
+                    self.time_prefix(),
+                    truncate(question, 160)
+                ))
+            }
+            "question.answered" => {
+                let detail = event.detail.as_ref()?;
+                let question_id = detail
+                    .get("questionId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+                if self.pending_question.as_deref() == Some(question_id) {
+                    self.pending_question = None;
+                }
+                let answer = detail
+                    .get("answer")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+                let source = detail
+                    .get("source")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("operator");
+                Some(format!(
+                    "{}   ✔ answered ({question_id}, {source}): {}",
+                    self.time_prefix(),
+                    truncate(answer, 160)
+                ))
+            }
+            "question.expired" => {
+                let detail = event.detail.as_ref()?;
+                let question_id = detail
+                    .get("questionId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+                if self.pending_question.as_deref() == Some(question_id) {
+                    self.pending_question = None;
+                }
+                let reason = detail
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("expired");
+                Some(format!(
+                    "{}   ⌛ question not answered ({question_id}): {reason}",
                     self.time_prefix()
                 ))
             }
@@ -2075,6 +2165,11 @@ const SESSION_HELP: &[(&str, &str, &str)] = &[
         "deny",
         "task control",
         "deny a pending access request ([request-id] [task-id])",
+    ),
+    (
+        "answer",
+        "task control",
+        "answer the question the run is waiting on (<text>)",
     ),
     (
         "help",
@@ -3019,6 +3114,13 @@ pub async fn follow_task(
     let mut follower = TaskFollower::new(task_id, options.ndjson, color_enabled(), quiet_enabled());
     let timeout = options.wait_timeout.map(Duration::from_secs);
     let mut ctrl_c = Box::pin(tokio::signal::ctrl_c());
+    // The combined "waiting for you" line: the status envelope carries the question, the
+    // access view carries pending approvals, and both are read on their own slower cadence
+    // so following a long task does not double the poll rate.
+    let mut announced_waiting: Option<String> = None;
+    let mut last_waiting_poll: Option<Instant> = None;
+    let mut last_status_body = String::new();
+    let mut last_access_body: Option<String> = None;
 
     loop {
         if let Some(timeout) = timeout {
@@ -3044,6 +3146,48 @@ pub async fn follow_task(
             }
         }
         follower.emit_heartbeat();
+
+        // A run parked on the operator keeps reporting `running`; name both channels (and
+        // the commands that unblock it) once per change, never once per poll. NDJSON is
+        // machine output, so the notice is dropped there.
+        let now = Instant::now();
+        if last_waiting_poll.map_or(true, |at| now.duration_since(at) >= Duration::from_secs(5)) {
+            last_waiting_poll = Some(now);
+            if let Ok(status_body) = get_command_status(client, base_url, task_id).await {
+                last_status_body = status_body;
+            }
+            // Keep the last known view when the endpoint is slow: one transient failure must
+            // not flicker the line from "2 approvals" to "nothing".
+            if let Ok(response) = get_agent_access_view_with_timeout(
+                client,
+                base_url,
+                task_id,
+                ACCESS_POLL_TIMEOUT,
+            )
+            .await
+            {
+                if response.is_success() {
+                    last_access_body = Some(response.body);
+                }
+            }
+            let waiting = crate::agent_waiting::WaitingView::parse(
+                &last_status_body,
+                last_access_body.as_deref(),
+            );
+            if crate::agent_waiting::is_terminal(&last_status_body) || waiting.is_idle() {
+                announced_waiting = None;
+            } else {
+                let signature = waiting.signature();
+                if announced_waiting.as_deref() != Some(signature.as_str()) {
+                    if notice_enabled(options.ndjson, follower.renderer.quiet) {
+                        for line in waiting.lines(task_id) {
+                            crate::print_stdout_line(&line);
+                        }
+                    }
+                    announced_waiting = Some(signature);
+                }
+            }
+        }
 
         tokio::select! {
             _ = tokio::time::sleep(follower.poll_interval()) => {}
@@ -3790,6 +3934,9 @@ impl Repl {
     fn prompt_text(&self) -> String {
         if self.current.is_none() {
             return line_editor::PROMPT.to_string();
+        }
+        if self.current.as_ref().and_then(|f| f.renderer.pending_question()).is_some() {
+            return "answer> ".to_string();
         }
         if self.access_pending > 0 {
             return "steer!> ".to_string();
@@ -4806,6 +4953,10 @@ impl Repl {
             // channel that may move a running task's goal — no tool the model can call
             // rewrites it, which is what makes "the run does not drift" an engine property.
             "goal" => self.goal_command(argument).await,
+            // `/answer <text>`: resume the `system.askUser` question the run is blocked on.
+            // A plain line stays steering; an answer has to reach the waiting tool, not the
+            // next model round.
+            "answer" => self.answer_question(argument).await,
             // `/history [n]` / `/history clear`: the tasks earlier sessions ran.
             "history" => self.print_history(argument),
             // The access-approval commands are answered by the session itself,
@@ -4837,6 +4988,66 @@ impl Repl {
                 .map(|follower| follower.task_id.clone())
                 .or_else(|| self.last_task.clone()),
             named => Some(named.to_string()),
+        }
+    }
+
+    /// `/answer <text>`: deliver the answer the running task is waiting for.
+    ///
+    /// It has to go through `POST /api/commands/{id}/answer`: the agent is blocked inside
+    /// `system.askUser`, and a steer would queue behind that block instead of resuming it.
+    /// The question id comes from the live `question.asked` step, so an answer typed after
+    /// the question changed is refused rather than delivered to the wrong one.
+    async fn answer_question(&mut self, argument: &str) {
+        let text = argument.trim();
+        if text.is_empty() {
+            self.out("usage: /answer <text>");
+            return;
+        }
+        let Some(task_id) = self.access_task_id("") else {
+            self.out("no task in this session yet — pass the task id explicitly: agent answer <id> <text>");
+            return;
+        };
+        let question_id = self
+            .current
+            .as_ref()
+            .and_then(|follower| follower.renderer.pending_question())
+            .map(str::to_string);
+        let Some(question_id) = question_id else {
+            self.out(
+                "no question is pending in this session — `agent status <id>` shows `pendingQuestion` when one is",
+            );
+            return;
+        };
+
+        match post_command_answer(&self.client, &self.base_url, &task_id, text, Some(&question_id)).await {
+            Ok(response) if response.is_success() => {
+                let parsed: Value = serde_json::from_str(&response.body).unwrap_or(Value::Null);
+                if parsed
+                    .get("answered")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                {
+                    self.out(&format!("✔ answer delivered to {task_id} ({question_id})"));
+                } else {
+                    let reason = parsed
+                        .get("reason")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("not answered");
+                    self.out(&format!("⚠ answer not delivered: {reason}"));
+                }
+            }
+            Ok(response) => {
+                let parsed: Value = serde_json::from_str(&response.body).unwrap_or(Value::Null);
+                let reason = parsed
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_else(|| response.body.trim());
+                self.out(&format!(
+                    "⚠ answer not delivered (HTTP {}): {reason}",
+                    response.status
+                ));
+            }
+            Err(error) => self.out(&format!("⚠ could not send the answer: {error}")),
         }
     }
 
@@ -5636,7 +5847,7 @@ impl Repl {
                 ),
                 "/add-dir" => (directory_candidates(&token), ""),
                 "/result" | "/resume" | "/rewind" | "/stats" | "/access" | "/approve"
-                | "/deny" => (
+                | "/deny" | "/answer" => (
                     self.task_id_candidates()
                         .into_iter()
                         .filter(|candidate| candidate.starts_with(&token))

@@ -37,6 +37,7 @@ import ai.platon.pulsar.rest.session.ManagedSession
 import ai.platon.pulsar.rest.session.AuthCheckService
 import ai.platon.pulsar.rest.session.PulsarSessionManager
 import ai.platon.pulsar.rest.session.SessionCloseReport
+import ai.platon.pulsar.rest.session.SessionKind
 import ai.platon.pulsar.rest.session.SessionStatus
 import ai.platon.pulsar.common.brief
 import ai.platon.pulsar.common.serialize.json.pulsarObjectMapper
@@ -842,9 +843,28 @@ class MCPToolController(
         // Navigate operation is handled in the client side
 
         logger.info("MCP open_session: created session {}", session.sessionId)
+        // Report the *effective* concurrency, not the requested one: a swarm session on an
+        // engine that serves one page at a time (e.g. moli) is clamped by
+        // `PulsarSessionManager`, and a client that echoed its own request would plan a
+        // parallel batch that actually runs serially.
+        val payload = linkedMapOf<String, Any?>("sessionId" to session.sessionId)
+        if (session.kind == SessionKind.SWARM) {
+            effectiveSwarmLimits(session.capabilities)?.let { payload["concurrency"] = it }
+        }
         return ResponseEntity.ok(
-            textResponse("""{"sessionId":"${session.sessionId}"}""")
+            textResponse(pulsarObjectMapper().writeValueAsString(payload))
         )
+    }
+
+    /**
+     * The swarm session's effective (post-clamp) concurrency limits, or null when the
+     * session does not carry any — an ordinary browser session is not a swarm pool.
+     * */
+    private fun effectiveSwarmLimits(capabilities: Map<String, String?>?): Map<String, String?>? {
+        if (capabilities == null) return null
+        val keys = listOf("channel", "maxOpenTabs", "maxBrowserContexts")
+        val limits = keys.mapNotNull { key -> capabilities[key]?.let { key to it } }.toMap()
+        return limits.takeIf { it.isNotEmpty() }
     }
 
     private fun handleCloseSession(request: MCPToolCallRequest): ResponseEntity<MCPToolCallResponse> {
@@ -1171,6 +1191,12 @@ class MCPToolController(
         // asked for something else down the extension path.
         val isExtension = isExtensionTransportFlag(args["extension"])
 
+        // The caller's explicit classification of a WebSocket `cdpEndpoint`
+        // (`attach --cdp-format`). Without it a hosted provider's browser-level
+        // socket — no `/devtools/browser` path — is read as a page-level socket
+        // and probed over HTTP, which only ever times out.
+        val cdpFormat = parseAttachCdpFormat(args["cdpFormat"])
+
         // The caller's explicit authorization to open the first page tab on an
         // endpoint that advertises none. Parsed like `extension`: a boolean (or
         // its string spelling) only, so a typo cannot silently mean "false".
@@ -1179,6 +1205,11 @@ class MCPToolController(
         require(!(isExtension && createTab)) {
             "attach_browser: 'createTab' applies to a CDP attach only — the extension transport " +
                 "opens its own session tab (newTab=true), so there is nothing for it to create"
+        }
+
+        require(!(isExtension && cdpFormat != null)) {
+            "attach_browser: 'cdpFormat' applies to a CDP endpoint only — the extension transport " +
+                "has no CDP socket to classify"
         }
 
         if (isExtension) {
@@ -1213,6 +1244,20 @@ class MCPToolController(
             "attach_browser requires either 'cdpEndpoint' (URL), 'cdpPort' (number), or 'extension' (boolean)"
         }
 
+        // `cdpFormat` refines a WebSocket endpoint only: an HTTP endpoint, a bare
+        // port and a channel name are unambiguous, so accepting the switch there
+        // would look like it changed something.
+        if (cdpFormat != null) {
+            require(cdpEndpoint != null) {
+                "attach_browser: 'cdpFormat' requires 'cdpEndpoint' — it says how a WebSocket " +
+                    "endpoint is classified (a port or the extension transport has nothing to classify)"
+            }
+            require(cdpEndpoint.startsWith("ws://") || cdpEndpoint.startsWith("wss://")) {
+                "attach_browser: 'cdpFormat' applies to a ws:// or wss:// 'cdpEndpoint' only — " +
+                    "received '$cdpEndpoint'"
+            }
+        }
+
         // The channel the caller named, if any (`--cdp msedge`). It is checked
         // against the product the endpoint reports BEFORE the session is bound,
         // so a channel that resolves another family is refused without creating
@@ -1227,10 +1272,12 @@ class MCPToolController(
             // every attach onto the single DEFAULT slot, so a second named attach
             // silently rebound the first name's browser.
             capabilities = args.filterKeys {
-                it != "cdpEndpoint" && it != "cdpPort" && it != "channel" && it != "createTab"
+                it != "cdpEndpoint" && it != "cdpPort" && it != "channel" && it != "createTab" &&
+                    it != "cdpFormat"
             }.mapValues { it.value?.toString() },
             expectedChannel = requestedChannel,
             createTab = createTab,
+            cdpFormat = cdpFormat,
         )
 
         logger.info(
@@ -3820,6 +3867,35 @@ internal fun parseAttachCreateTabFlag(createTabArg: Any?): Boolean = when (creat
         else -> throw IllegalArgumentException(
             "attach_browser: 'createTab' is a boolean switch — pass createTab=true to open one " +
                 "blank tab in an endpoint that advertises no page target"
+        )
+    }
+}
+
+/**
+ * Parse the `cdpFormat` argument of `attach_browser` (`attach --cdp-format`),
+ * which says how a WebSocket `cdpEndpoint` is classified.
+ *
+ * The value decides whether the caller's URL is DRIVEN (a browser-level socket,
+ * path and query preserved) or DISCARDED in favour of HTTP discovery on its
+ * host:port, so a typo must not be guessed into `auto` — a hosted provider's
+ * browser-level socket only works under `browser`, and silently reading it as
+ * `page` is exactly the defect this switch exists to fix.
+ *
+ * @return the normalized value, or `null` when the argument was absent/blank
+ * @throws IllegalArgumentException when the value is not one of the documented
+ *   words
+ */
+internal fun parseAttachCdpFormat(cdpFormatArg: Any?): String? {
+    val raw = cdpFormatArg?.toString()?.trim().orEmpty()
+    if (raw.isEmpty()) return null
+    return when (raw.lowercase()) {
+        PulsarSessionManager.CDP_FORMAT_AUTO -> PulsarSessionManager.CDP_FORMAT_AUTO
+        PulsarSessionManager.CDP_FORMAT_BROWSER -> PulsarSessionManager.CDP_FORMAT_BROWSER
+        PulsarSessionManager.CDP_FORMAT_PAGE -> PulsarSessionManager.CDP_FORMAT_PAGE
+        else -> throw IllegalArgumentException(
+            "attach_browser: 'cdpFormat' must be ${PulsarSessionManager.CDP_FORMAT_AUTO}, " +
+                "${PulsarSessionManager.CDP_FORMAT_BROWSER} or ${PulsarSessionManager.CDP_FORMAT_PAGE} — " +
+                "received '$cdpFormatArg'"
         )
     }
 }

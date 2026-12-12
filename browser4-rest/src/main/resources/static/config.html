@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src http: https:; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="description" content="Browser4 系统配置：查看系统信息，设置或清除运行时配置覆盖。" data-i18n-content="cfg.page.description">
+<title data-i18n="cfg.page.title">Browser4 · 系统配置</title>
+<script src="./config.js"></script>
+<link rel="stylesheet" href="./config.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <div class="logo" aria-hidden="true">B4</div>
+    <h1 data-i18n="cfg.page.heading">系统配置</h1>
+  </div>
+  <span id="healthPill" class="pill" role="status" data-i18n="cfg.health.checking">检测中…</span>
+  <span class="spacer"></span>
+  <div class="top-actions">
+    <button id="refreshBtn" class="btn small" type="button" data-i18n="cfg.refresh">刷新</button>
+    <a class="btn small ghost" href="./agent.html"><span data-i18n="cfg.back_to_agent">返回 Agent 控制台</span></a>
+    <button id="langToggle" class="btn small ghost" type="button" data-i18n-title="cfg.lang.title">中文 / EN</button>
+  </div>
+</header>
+
+<div id="banner" class="banner hidden" role="alert"></div>
+
+<main class="main">
+  <section class="card" aria-labelledby="systemTitle">
+    <div class="card-head">
+      <h2 id="systemTitle" data-i18n="cfg.system.title">系统信息</h2>
+      <span id="backendChip" class="hint mono"></span>
+    </div>
+    <dl id="systemInfo" class="kv"></dl>
+  </section>
+
+  <section class="card" aria-labelledby="configTitle">
+    <div class="card-head">
+      <h2 id="configTitle" data-i18n="cfg.runtime.title">运行时配置</h2>
+      <span id="configUpdated" class="hint"></span>
+    </div>
+    <p class="hint" id="configNote" data-i18n="cfg.runtime.note"></p>
+    <div id="configMessage" class="message" role="status" aria-live="polite"></div>
+    <div id="configKeys" class="keys"></div>
+    <div id="configEmpty" class="empty hidden" data-i18n="cfg.runtime.empty">当前后端没有可覆盖的配置项。</div>
+  </section>
+
+  <section class="card hidden" id="readonlyCard" aria-labelledby="readonlyTitle">
+    <div class="card-head">
+      <h2 id="readonlyTitle" data-i18n="cfg.readonly.title">只读配置</h2>
+    </div>
+    <p class="hint" data-i18n="cfg.readonly.note">后端进程的当前值，仅供查看，不能在页面修改。</p>
+    <div id="readonlyKeys"></div>
+  </section>
+</main>
+
+<footer class="foot">
+  <span data-i18n="cfg.footer">覆盖值只保存在后端内存中，重启后自动清除；配置项由后端白名单决定。</span>
+</footer>
+
+<noscript>
+  <div class="noscript" data-i18n="cfg.noscript">这个页面需要启用 JavaScript 才能管理配置。</div>
+</noscript>
+</body>
+</html>

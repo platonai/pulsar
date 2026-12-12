@@ -101,9 +101,21 @@ fn is_coding_tool(tool: &str) -> bool {
     // `coding_verify` runs the same Maven compile/test the build tools run, plus
     // the repo-consistency and trap checks — minutes, not seconds.  With the 30s
     // default budget the CLI aborted the request while the server kept building.
+    //
+    // `coding_shell` blocks server-side until the command exits (server cap 600 s).
+    // With the 30s default the CLI abandoned the request while the backend kept
+    // executing it — the caller then retried against a still-running command.
+    // `coding_shellWait` blocks for its own `timeoutSeconds`. `shellKill` stays on
+    // the default: it only tears down a session and answers, so a hung kill must
+    // surface quickly instead of hiding behind a ten-minute budget.
     matches!(
         tool,
-        "coding_mvnBuild" | "coding_devTask" | "coding_runCode" | "coding_verify"
+        "coding_mvnBuild"
+            | "coding_devTask"
+            | "coding_runCode"
+            | "coding_verify"
+            | "coding_shell"
+            | "coding_shellWait"
     )
 }
 
@@ -510,6 +522,14 @@ fn effective_timeout(tool: &str, args: &Value) -> std::time::Duration {
     } else {
         base
     };
+    // `coding_shell` blocks until its own `timeoutSeconds` expires; the HTTP
+    // budget must outlast that, otherwise the CLI abandons a request the
+    // backend keeps executing (see `is_coding_tool`).
+    let base = if matches!(tool, "coding_shell" | "coding_shellWait") {
+        base.max(shell_runtime_budget(args))
+    } else {
+        base
+    };
     if !is_wait_tool(tool) {
         return base;
     }
@@ -520,6 +540,23 @@ fn effective_timeout(tool: &str, args: &Value) -> std::time::Duration {
     }
     // No explicit server timeout in params — use the default with a buffer.
     base.saturating_add(std::time::Duration::from_secs(5))
+}
+
+/// HTTP budget needed to outlast the server-side `coding_shell`/`coding_shellWait`
+/// deadline.
+///
+/// The backend blocks until the command exits or `timeoutSeconds` expires
+/// (120 s default, clamped to 600 s). The 15 s buffer lets it kill the process,
+/// capture the tail and answer before the client gives up.
+fn shell_runtime_budget(args: &Value) -> std::time::Duration {
+    const SHELL_HTTP_BUFFER_SECS: u64 = 15;
+    let requested = args
+        .get("timeoutSeconds")
+        .and_then(|v| v.as_i64())
+        .filter(|secs| *secs > 0)
+        .map(|secs| secs as u64)
+        .unwrap_or(0);
+    std::time::Duration::from_secs(requested.saturating_add(SHELL_HTTP_BUFFER_SECS))
 }
 
 async fn call_tool_with_timeout(
@@ -1326,6 +1363,33 @@ pub async fn post_command_goal(
     .await
 }
 
+/// Answer the question a running task is waiting on (`system.askUser`):
+/// `POST /api/commands/{id}/answer`.
+///
+/// `question_id` is optional but recommended: when supplied, the backend refuses the
+/// answer (`409`) if it no longer names the live question, so a late answer cannot land
+/// on whatever the agent asks next.
+pub async fn post_command_answer(
+    client: &Client,
+    base_url: &str,
+    task_id: &str,
+    text: &str,
+    question_id: Option<&str>,
+) -> Result<RestResponse, String> {
+    let url = build_endpoint_url(base_url, &format!("/api/commands/{task_id}/answer"));
+    let mut body = serde_json::json!({ "text": text, "source": "cli" });
+    if let Some(question_id) = question_id.map(str::trim).filter(|value| !value.is_empty()) {
+        body["questionId"] = serde_json::Value::String(question_id.to_string());
+    }
+    send_rest_response(
+        client
+            .post(url)
+            .json(&body)
+            .timeout(std::time::Duration::from_secs(30)),
+    )
+    .await
+}
+
 /// Queue a user message for a running agent task:
 /// `POST /api/commands/{id}/input`.
 ///
@@ -1675,6 +1739,57 @@ mod tests {
         assert_eq!(timeout_for_tool("coding_read").as_secs(), 3);
         assert_eq!(timeout_for_tool("coding_scaffoldToDir").as_secs(), 3);
         assert_eq!(timeout_for_tool("coding_validate").as_secs(), 3);
+    }
+
+    #[test]
+    fn test_coding_shell_gets_the_long_request_budget() {
+        let _env_lock = TIMEOUT_ENV_MUTEX
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _env_guard = TimeoutEnvGuard::set_all("3", "7", "11");
+
+        // `coding_shell` blocks server-side until the command exits (600 s cap).
+        // With the 30 s default the CLI aborted while the backend kept running
+        // the command — the regression this budget closes.
+        assert_eq!(timeout_for_tool("coding_shell").as_secs(), 600);
+        assert_eq!(timeout_for_tool("coding_shellWait").as_secs(), 600);
+        // A kill only tears down a session and answers; a hung kill must not hide
+        // behind a ten-minute budget.
+        assert_eq!(timeout_for_tool("coding_shellKill").as_secs(), 3);
+        // The shell's short bookkeeping tools still answer immediately.
+        assert_eq!(timeout_for_tool("coding_shellOutput").as_secs(), 3);
+        assert_eq!(timeout_for_tool("coding_shellStatus").as_secs(), 3);
+    }
+
+    #[test]
+    fn test_coding_shell_http_budget_covers_requested_runtime() {
+        let _env_lock = TIMEOUT_ENV_MUTEX
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _env_guard = TimeoutEnvGuard::set_all("3", "7", "11");
+        std::env::remove_var(GLOBAL_TIMEOUT_OVERRIDE_ENV);
+
+        // A requested runtime below the coding default keeps the 600 s floor.
+        assert_eq!(
+            effective_timeout("coding_shell", &json!({"timeoutSeconds": 300})).as_secs(),
+            600
+        );
+        assert_eq!(effective_timeout("coding_shell", &json!({})).as_secs(), 600);
+        // A longer requested runtime adds the 15 s answer buffer on top.
+        assert_eq!(
+            effective_timeout("coding_shell", &json!({"timeoutSeconds": 900})).as_secs(),
+            915
+        );
+        // `shellWait` carries its own deadline too.
+        assert_eq!(
+            effective_timeout("coding_shellWait", &json!({"timeoutSeconds": 900})).as_secs(),
+            915
+        );
+        // The rule is scoped to `coding_shell`: other coding tools are unchanged.
+        assert_eq!(
+            effective_timeout("coding_read", &json!({"timeoutSeconds": 900})).as_secs(),
+            3
+        );
     }
 
     #[test]

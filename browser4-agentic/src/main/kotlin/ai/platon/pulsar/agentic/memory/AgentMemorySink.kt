@@ -6,15 +6,15 @@ import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Unified write path of the agent memory system (L0): engine observation
- * points → [MemoryEvent] → live buffer + append-only log.
+ * points → [MemoryEvent] → the provider's [MemoryEventStore] (live buffer +
+ * append-only log).
  *
  * - [completed] / [failed] are idempotent per task (first terminal event wins).
  * - Every text field is sanitized at this boundary (see [Sanitizer]).
  * - Writes never throw: memory must not become a failure point of the agent.
  */
 class AgentMemorySink(
-    private val eventLog: AgentEventLog,
-    private val buffer: EventBuffer,
+    private val store: MemoryEventStore,
     private val enabled: Boolean = true,
 ) {
     private val logger = getLogger(AgentMemorySink::class)
@@ -101,8 +101,7 @@ class AgentMemorySink(
 
     private fun emit(event: MemoryEvent) {
         if (!enabled) return
-        buffer.add(event)
-        eventLog.append(event)
+        runCatching { store.append(event) }
     }
 
     private fun now(): Long = System.currentTimeMillis()

@@ -28,6 +28,13 @@ browser4-cli crawl --seed-file urls.txt --sql "@extract.sql" --format csv -o res
 
 Use **crawl** for sequential multi-page workflows with built-in link discovery, seed-file bulk processing, and X-SQL extraction to structured output (CSV/JSON/table). Prefer **swarm** for parallel high-throughput extraction. Prefer **loop** for repeated monitoring at intervals. Prefer **htmlsnapshot query** for extracting from a single page.
 
+**Engine note:** `lightpanda` and `moli` are the lightweight engines recommended for large
+seed-file crawls in this project — no Chromium/V8 footprint, single binary, fast startup, and a
+lower deployment/runtime cost per page are what make bulk collection scale. `moli` runs one active
+page per process, so Browser4 clamps and serializes its pages automatically and you scale out with
+processes rather than tabs; `lightpanda` declares no concurrency ceiling. Use Chrome instead when
+the site needs Chromium-only behavior.
+
 ## How It Works
 
 Crawl loads seed URLs, optionally follows links up to a configurable depth, deduplicates visited pages, and optionally runs an X-SQL query against each page. Results are aggregated and formatted as table, CSV, or JSON. Use `--background` for async execution.
@@ -78,6 +85,13 @@ browser4-cli crawl --seed-file urls.txt -d 0 -a @loadopts.txt   # or: --args-std
 > **Note:** the hyphen-value allowance is per option (`-a`/`--args`), not a general rule — other
 > short options still refuse a `-`-leading value, and an unbound `-a` value is read as a positional
 > seed URL (`Invalid crawl URL '-timeout 30m' (command argument)` means the option never bound).
+
+> **On lightpanda (verified), every page reports HTTP `200`** — a 404 or a DNS failure included,
+> because it emits no `Network.*` events. Do not use `statusCode` to count successful pages; require
+> the content that only a real page has, e.g. `-a "-requireNotBlank '.product-title'"`. Crawl also has
+> no ARIA refs on lightpanda, so `-ol` must be a CSS selector. **moli/obscura are not E2E verified**:
+> read [browser-moli.md](browser-moli.md) / [browser-obscura.md](browser-obscura.md) and probe the
+> status before applying this rule. Index: [non-standard-browsers.md](non-standard-browsers.md).
 
 ### X-SQL from stdin or a file
 

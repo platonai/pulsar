@@ -21,7 +21,7 @@
 
     <groupId>ai.platon.pulsar</groupId>
     <artifactId>browser4</artifactId>
-    <version>4.17.5-SNAPSHOT</version>
+    <version>4.17.7-SNAPSHOT</version>
     <packaging>pom</packaging>
 
     <name>Browser4</name>
@@ -47,7 +47,7 @@
         <connection>scm:git:https://github.com/platonai/browser4.git</connection>
         <developerConnection>scm:git:https://github.com/platonai/browser4.git</developerConnection>
         <url>https://github.com/platonai/browser4</url>
-        <tag>v4.17.5</tag>
+        <tag>v4.17.7</tag>
     </scm>
 
     <issueManagement>
@@ -467,8 +467,15 @@
                 <groupId>org.jetbrains.kotlin</groupId>
                 <artifactId>kotlin-maven-plugin</artifactId>
                 <version>${kotlin.version}</version>
-                <!-- You can set this option to automatically take information about lifecycles -->
-                <extensions>true</extensions>
+                <!-- Do NOT enable kotlin-maven-plugin's `extensions` mode here.
+                     It auto-generates default-compile / default-test-compile /
+                     default-kapt / default-test-kapt on top of the explicit
+                     `compile` / `test-compile` executions below, so every source
+                     set was compiled twice per build (measured) and kapt ran on
+                     modules that have no annotation processors at all (30 of
+                     them, target/kaptStubs always empty).  The explicit
+                     executions below already cover main + test Kotlin sources;
+                     keep them and skip the extensions lifecycle. -->
                 <executions>
                     <execution>
                         <id>compile</id>
@@ -614,10 +621,14 @@
                 <artifactId>browser4-behavior-default</artifactId>
                 <version>${project.version}</version>
             </dependency>
+            <!-- Plugins under browser4-plugins/ own their artifact version: it only
+                 changes when the plugin code changes, so these pins are literal and
+                 must match the plugin POM, not ${project.version}. `node bin/version.mjs
+                 check` verifies the match; the version bump restores them. -->
             <dependency>
                 <groupId>ai.platon.pulsar</groupId>
                 <artifactId>browser4-behavior-ghostcursor</artifactId>
-                <version>${project.version}</version>
+                <version>4.17.6-SNAPSHOT</version>
             </dependency>
 
             <dependency>
@@ -668,36 +679,36 @@
                 <artifactId>browser4-browser</artifactId>
                 <version>${project.version}</version>
             </dependency>
-            <!-- 独立 ServiceLoader browser resolver 模块 -->
+            <!-- 独立 ServiceLoader browser resolver 模块；版本由各插件 POM 自带（锁定版本） -->
             <dependency>
                 <groupId>ai.platon.pulsar</groupId>
                 <artifactId>browser4-browser-brave</artifactId>
-                <version>${project.version}</version>
+                <version>4.17.6-SNAPSHOT</version>
             </dependency>
             <dependency>
                 <groupId>ai.platon.pulsar</groupId>
                 <artifactId>browser4-browser-egolite</artifactId>
-                <version>${project.version}</version>
+                <version>4.17.6-SNAPSHOT</version>
             </dependency>
             <dependency>
                 <groupId>ai.platon.pulsar</groupId>
                 <artifactId>browser4-browser-lightpanda</artifactId>
-                <version>${project.version}</version>
+                <version>4.17.6-SNAPSHOT</version>
             </dependency>
             <dependency>
                 <groupId>ai.platon.pulsar</groupId>
                 <artifactId>browser4-browser-moli</artifactId>
-                <version>${project.version}</version>
+                <version>4.17.6-SNAPSHOT</version>
             </dependency>
             <dependency>
                 <groupId>ai.platon.pulsar</groupId>
                 <artifactId>browser4-browser-obscura</artifactId>
-                <version>${project.version}</version>
+                <version>4.17.6-SNAPSHOT</version>
             </dependency>
             <dependency>
                 <groupId>ai.platon.pulsar</groupId>
                 <artifactId>browser4-browser-cloakbrowser</artifactId>
-                <version>${project.version}</version>
+                <version>4.17.6-SNAPSHOT</version>
             </dependency>
 
             <dependency>

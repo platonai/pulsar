@@ -98,6 +98,7 @@ class ConfigController(
         val effective = override ?: configured ?: def.defaultValue
         return mapOf(
             "key" to key,
+            "group" to def.group,
             "description" to def.description,
             "configured" to configured,
             "default" to def.defaultValue,

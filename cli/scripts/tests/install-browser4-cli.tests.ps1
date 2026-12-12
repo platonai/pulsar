@@ -359,6 +359,23 @@ $sb = [ScriptBlock]::Create($scriptContent)
         }
     }
 
+    Test "Get-PlatformKey never asks for an unpublished win32-arm64 build" {
+        # Windows on ARM would otherwise request browser4-cli-win32-arm64.exe,
+        # which no release publishes, and fail on both download sources.
+        $saved = @{ Win = $script:OSWin; Linux = $script:OSLinux; Mac = $script:OSMac }
+        try {
+            $script:OSWin = $true
+            $script:OSLinux = $false
+            $script:OSMac = $false
+            $key = Get-PlatformKey
+            if ($key -ne 'win32-x64') { throw "Expected win32-x64, got '$key'" }
+        } finally {
+            $script:OSWin = $saved.Win
+            $script:OSLinux = $saved.Linux
+            $script:OSMac = $saved.Mac
+        }
+    }
+
     Test "Get-BinaryName includes .exe on win32" {
         $name = Get-BinaryName -PlatformKey "win32-x64"
         if ($name -ne "browser4-cli-win32-x64.exe") { throw "Got: $name" }
@@ -470,6 +487,114 @@ $sb = [ScriptBlock]::Create($scriptContent)
     Test "Test-BinaryMagic rejects a missing file" {
         if (Test-BinaryMagic -Path "/nonexistent/binary-xyz") { throw "A missing file was accepted" }
     }
+
+    Test "Clear-LinkPath removes an unlocked stale file" {
+        $tmp = Join-Path ([System.IO.Path]::GetTempPath()) "b4-clear-$([System.IO.Path]::GetRandomFileName())"
+        New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+        try {
+            $stale = Join-Path $tmp "browser4-cli.exe"
+            Set-Content -Path $stale -Value "stale" -Encoding Ascii
+            if (-not (Clear-LinkPath -Path $stale)) { throw "Clear-LinkPath refused to remove an unlocked file" }
+            if (Test-Path $stale) { throw "The stale file is still present" }
+        } finally {
+            Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    Test "Clear-LinkPath returns true for a missing path" {
+        if (-not (Clear-LinkPath -Path "/nonexistent/browser4-cli-xyz")) {
+            throw "Expected true for a path that does not exist"
+        }
+    }
+
+    Test "Get-BinaryVersion returns empty for a missing path" {
+        if ((Get-BinaryVersion -Path "/nonexistent/browser4-cli-xyz") -ne "") {
+            throw "Expected an empty version for a missing file"
+        }
+    }
+
+    Test "Get-BinaryVersion returns empty for a non-executable file" {
+        $tmp = [System.IO.Path]::GetTempFileName()
+        try {
+            Set-Content -Path $tmp -Value "not a binary" -Encoding Ascii
+            if ((Get-BinaryVersion -Path $tmp) -ne "") {
+                throw "A plain text file reported a version"
+            }
+        } finally {
+            Remove-Item $tmp -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    Test "Get-BinaryVersion runs an entry point (including a .cmd wrapper)" {
+        # A stub instead of the PowerShell host: `powershell.exe --version` is
+        # not a valid 5.1 invocation, and the .cmd form is exactly what the
+        # Windows fallback entry point uses.
+        $tmp = Join-Path ([System.IO.Path]::GetTempPath()) "b4-ver-$([System.IO.Path]::GetRandomFileName())"
+        New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+        try {
+            if ($script:OSWin) {
+                $stub = Join-Path $tmp 'stub.cmd'
+                Set-Content -Path $stub -Value '@echo browser4-cli 9.9.9' -Encoding Ascii
+            } else {
+                $stub = Join-Path $tmp 'stub.sh'
+                Set-Content -Path $stub -Value "#!/bin/sh`necho browser4-cli 9.9.9" -Encoding Ascii
+                & chmod +x $stub 2>$null
+            }
+            $v = Get-BinaryVersion -Path $stub
+            if ($v -ne 'browser4-cli 9.9.9') { throw "Got '$v' from $stub" }
+        } finally {
+            Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    Test "Invoke-NativeCapture reports the real exit code (quoted argument survives)" {
+        $hostPath = (Get-Process -Id $PID).Path
+        $res = Invoke-NativeCapture -FilePath $hostPath -Arguments @('-NoProfile', '-Command', 'exit 3')
+        if ($res.ExitCode -ne 3) { throw "Expected exit code 3, got $($res.ExitCode)" }
+    }
+
+    Test "Invoke-NativeCapture captures stdout and stderr without throwing" {
+        # PowerShell 5.1 turns native stderr into a terminating error as soon as
+        # it is redirected; this must keep working under -Silent backend steps.
+        $hostPath = (Get-Process -Id $PID).Path
+        $res = Invoke-NativeCapture -FilePath $hostPath -Arguments @(
+            '-NoProfile', '-Command', '"out-line"; [Console]::Error.WriteLine("err-line")'
+        )
+        if ($res.Output -notmatch 'out-line') { throw "stdout was not captured: '$($res.Output)'" }
+        if ($res.Error -notmatch 'err-line') { throw "stderr was not captured: '$($res.Error)'" }
+    }
+
+    Test "Get-InstalledEntryPath prefers .exe and falls back to .cmd" {
+        $tmp = Join-Path ([System.IO.Path]::GetTempPath()) "b4-entry-$([System.IO.Path]::GetRandomFileName())"
+        New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+        try {
+            Set-Content -Path (Join-Path $tmp 'browser4-cli.cmd') -Value "x" -Encoding Ascii
+            $names = @('browser4-cli.exe', 'browser4-cli.cmd')
+            $only = Get-InstalledEntryPath -InstallDir $tmp -CandidateNames $names
+            if (-not $only -or (Split-Path $only -Leaf) -ne 'browser4-cli.cmd') {
+                throw "Expected the .cmd fallback, got '$only'"
+            }
+            Set-Content -Path (Join-Path $tmp 'browser4-cli.exe') -Value "x" -Encoding Ascii
+            $both = Get-InstalledEntryPath -InstallDir $tmp -CandidateNames $names
+            if (-not $both -or (Split-Path $both -Leaf) -ne 'browser4-cli.exe') {
+                throw "Expected the .exe to win (PATHEXT order), got '$both'"
+            }
+        } finally {
+            Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    Test "Get-InstalledEntryPath returns null when no candidate exists" {
+        $found = Get-InstalledEntryPath -InstallDir ([System.IO.Path]::GetTempPath()) -CandidateNames @('b4-nonexistent-xyz.exe')
+        if ($found) { throw "Expected null, got '$found'" }
+    }
+
+    Test "Install-Backend returns false when the CLI cannot run status" {
+        # A missing CLI must not be read as "backend already installed".
+        if ((Get-BackendAction -StatusOutput "") -ne "install") {
+            throw "Empty status must mean 'install'"
+        }
+    }
 }
 
 Write-Host ""
@@ -526,6 +651,29 @@ Write-Host "--- New-Symlinks ---" -ForegroundColor Cyan
                 $env:PATH = $prevPath
             }
         }
+
+        # ── Scenario 0: a stale browser4-cli copy must be replaced ──
+        # `upgrade` runs this script from the executable it replaces, so on
+        # Windows the previous browser4-cli.exe is locked.  The old code then
+        # wrote a .cmd wrapper beside it, which PATHEXT never picks because
+        # .EXE wins -- the upgrade reported success and stayed on the old
+        # binary.  If the stale copy cannot be reclaimed, that must be an
+        # error, never a silent .cmd fallback.
+        $staleCliPath = Join-Path $tempDir "browser4-cli$testExt"
+        Set-Content -Path $staleCliPath -Value "stale-binary" -Encoding Ascii
+
+        Invoke-WithPath -Path $tempDir -Action {
+            New-Symlinks -BinaryName $testBinaryName -InstallDir $tempDir -PlatformKey $testPlatformKey
+        }
+
+        Test "New-Symlinks replaces a stale browser4-cli instead of leaving it in front of the new binary" {
+            if (-not (Test-Path $staleCliPath)) { throw "The browser4-cli link is missing" }
+            if ((Get-Content $staleCliPath -Raw) -match 'stale-binary') {
+                throw "The stale browser4-cli copy still shadows the installed platform binary"
+            }
+        }
+        Remove-Item $staleCliPath -Force -ErrorAction SilentlyContinue
+        Remove-Item "$staleCliPath.old" -Force -ErrorAction SilentlyContinue
 
         # ── Scenario 1: b4 does not exist → should create ──
         Clear-B4Links

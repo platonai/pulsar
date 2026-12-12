@@ -2076,6 +2076,19 @@ class BrowserTabToolExecutor : AbstractToolExecutor() {
                     maxNodes = maxNodes
                 )
                 val snapshot = driver.ariaSnapshot(options)
+                // A browser without an accessibility tree answers with the viewport header
+                // (or an empty string) and not a single node.  Silently returning that looked
+                // like a successfully captured but empty page, so callers kept retrying ref
+                // based interactions against a tree that can never contain a ref.  The rule
+                // is engine neutral: a real tree always has at least one `- role ...` line
+                // (Chrome always has a WebArea root), so this only fires when no tree exists.
+                if (snapshot.isNullOrBlank() || snapshot.lines().none { it.trimStart().startsWith("- ") }) {
+                    throw IllegalStateException(
+                        "ariaSnapshot: the browser returned no accessibility tree. " +
+                            "This browser does not expose ARIA nodes, so refs (`@eN`) are unavailable; " +
+                            "use CSS selectors with `htmlsnapshot` or `eval` instead."
+                    )
+                }
                 if (viewportBoxes) boxesAsViewportCoordinates(snapshot, driver) else snapshot
             }
 

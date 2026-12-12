@@ -97,6 +97,7 @@ pub fn public_command_name(name: &str) -> &str {
         "auth-check" => "auth check",
         "agent-run" => "agent run",
         "agent-status" => "agent status",
+        "agent-answer" => "agent answer",
         "agent-result" => "agent result",
         "agent-list" => "agent list",
         "agent-channels" => "agent channels",
@@ -178,6 +179,10 @@ pub fn public_command_name(name: &str) -> &str {
         "code-diff" => "code diff",
         "code-changes" => "code changes",
         "code-shell" => "code shell",
+        "code-shell-output" => "code shell output",
+        "code-shell-status" => "code shell status",
+        "code-shell-kill" => "code shell kill",
+        "code-shell-wait" => "code shell wait",
         "code-scaffold" => "code scaffold",
         "code-validate" => "code validate",
         "code-mvn" => "code mvn",
@@ -337,7 +342,7 @@ pub const GLOBAL_OPTIONS: &[GlobalOption] = &[
         flags: "-s, --session <name>",
         json_key: "-s, --session",
         json_type: "string",
-        description: "Named session label — a GLOBAL flag: place it BEFORE the command (`browser4-cli -s job-42 snapshot`); after the command it is rejected as a positional argument",
+        description: "Named session label — a GLOBAL flag: place it BEFORE the command (`browser4-cli -s job-42 snapshot`); after the command it is rejected as a positional argument. Parallel runs must each pass their own name: invocations without `-s` share the unnamed DEFAULT session (last writer wins) and navigate each other's pages",
     },
     GlobalOption {
         flags: "--json",
@@ -434,7 +439,7 @@ const ENVIRONMENT_VARIABLES: &[EnvVarDef] = &[
     EnvVarDef {
         name: "BROWSER4_RUNTIME_DIR",
         json_type: "string",
-        description: "Override Browser4 runtime data directory (JRE, JARs, launchers)",
+        description: "Override Browser4 runtime data directory (JRE, JARs, launchers); when the JVM cannot write its logs there, `open`/`goto` hang until the startup timeout with `Access denied` — point it at a writable directory",
     },
     EnvVarDef {
         name: "BROWSER4_CLI_SESSION",
@@ -1772,6 +1777,14 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
                 .to_string(),
         );
         lines.push(
+            "  - Selectors describe today's markup: a site redesign breaks them, so re-run"
+                .to_string(),
+        );
+        lines.push(
+            "    inspect instead of reusing an old selector; scenario docs are patterns, not recipes."
+                .to_string(),
+        );
+        lines.push(
             "  - Suggested selectors are ranked by quality (★ = high, reliable for extraction)."
                 .to_string(),
         );
@@ -2672,9 +2685,55 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
     if cmd.name == "agent-status" {
         lines.push("Notes:".to_string());
         lines.push("  - Accepts the task ID returned by `agent run`.".to_string());
+        lines.push(
+            "  - A task parked on the operator is still `running`. The command reads both"
+                .to_string(),
+        );
+        lines.push(
+            "    channels (the `pendingQuestion` in the status envelope and the pending"
+                .to_string(),
+        );
+        lines.push(
+            "    approvals behind `/api/agent/{id}/access`) and prints one `waiting for you`"
+                .to_string(),
+        );
+        lines.push(
+            "    line with the commands that unblock it; an idle run prints none."
+                .to_string(),
+        );
         lines.push(String::new());
         lines.push("Examples:".to_string());
         lines.push("  browser4-cli agent status agent-task-1".to_string());
+    }
+
+    if cmd.name == "agent-answer" {
+        lines.push("Notes:".to_string());
+        lines.push(
+            "  - Answers the question `agent status` reports as `pendingQuestion`."
+                .to_string(),
+        );
+        lines.push(
+            "  - Pass `--question-id` (the `questionId` from the status): a late answer is then"
+                .to_string(),
+        );
+        lines.push(
+            "    refused instead of landing on whatever the agent asks next."
+                .to_string(),
+        );
+        lines.push(
+            "  - The answer is plain text and grants no capability; a run waiting for one is not"
+                .to_string(),
+        );
+        lines.push(
+            "    failed when nobody answers — it reports `not answered: timeout` and continues."
+                .to_string(),
+        );
+        lines.push(String::new());
+        lines.push("Examples:".to_string());
+        lines.push(
+            "  browser4-cli agent answer agent-task-1 --question-id q-7f3c9a Shanghai"
+                .to_string(),
+        );
     }
 
     if cmd.name == "agent-supervise" {
@@ -2850,6 +2909,11 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
                 .to_string(),
         );
         lines.push(wrap_text(
+            "  - --cdp-format browser|page|auto overrides how a WebSocket --cdp value is classified when its path does not look like Chrome's. A hosted provider hands out a browser-level socket under its own route (wss://provider/browser-run?token=...); by path it is read as a page-level socket and reduced to its host:port, so the attach times out. --cdp-format browser drives that URL verbatim, path and query preserved (the backend receives cdpFormat=browser).",
+            "  ",
+            4,
+        ));
+        lines.push(wrap_text(
             "- For chrome://inspect/#remote-debugging mode, attach --extension is the supported path; a channel name reaches it only while the published port is live.",
             "  ",
             4,
@@ -2946,6 +3010,9 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
         lines.push("  #   Error: [ENDPOINT_NO_PAGE_TARGETS] attach_browser failed: ... has no page target".to_string());
         lines.push("  #   Fix: open a tab in that browser, or let Browser4 open one:".to_string());
         lines.push("  browser4-cli attach --cdp http://localhost:9222 --create-tab".to_string());
+        lines.push(String::new());
+        lines.push("  # A hosted provider's browser-level socket (no /devtools/browser path)".to_string());
+        lines.push("  browser4-cli attach --cdp 'wss://provider/browser-run?token=...' --cdp-format browser".to_string());
     }
 
     if cmd.name == "open" {

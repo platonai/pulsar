@@ -75,6 +75,21 @@ class SkillService(
         val registered: Boolean,
     )
 
+    /**
+     * A [DraftSummary] plus the draft's full `SKILL.md`, so a reviewer can read what
+     * would be installed before calling [promoteDraft].
+     */
+    data class DraftDetail(
+        val id: String,
+        val skillId: String,
+        val generatedAt: Long?,
+        val sourceTaskId: String?,
+        val version: String?,
+        val description: String?,
+        val registered: Boolean,
+        val skillMd: String,
+    )
+
     // ---- Query ----
 
     /**
@@ -151,6 +166,35 @@ class SkillService(
         }.getOrElse {
             logger.warn("Failed to list skill drafts in {}: {}", draftsDir, it.message)
             emptyList()
+        }
+    }
+
+    /**
+     * Read one draft, including its `SKILL.md`, for review before promotion.
+     *
+     * Never throws: a missing, malformed or path-escaping draft id yields null.
+     */
+    fun getDraft(draftId: String): DraftDetail? {
+        if (!Files.isDirectory(draftsDir)) return null
+        val dir = draftsDir.resolve(draftId).normalize()
+        if (!dir.startsWith(draftsDir) || !Files.isDirectory(dir)) return null
+        val skillMdFile = dir.resolve("SKILL.md")
+        if (!Files.isRegularFile(skillMdFile)) return null
+        return runCatching {
+            val summary = parseDraft(dir)
+            DraftDetail(
+                id = summary.id,
+                skillId = summary.skillId,
+                generatedAt = summary.generatedAt,
+                sourceTaskId = summary.sourceTaskId,
+                version = summary.version,
+                description = summary.description,
+                registered = summary.registered,
+                skillMd = skillMdFile.readText(),
+            )
+        }.getOrElse {
+            logger.warn("Failed to read skill draft '{}': {}", draftId, it.message)
+            null
         }
     }
 

@@ -1,5 +1,6 @@
 package ai.platon.pulsar.rest.api.service.crawl
 
+import ai.platon.browser4.common.B4Constants.BROWSER_CHANNEL
 import ai.platon.pulsar.common.urls.URLUtils
 import ai.platon.pulsar.dom.FeaturedDocument
 import ai.platon.pulsar.persist.WebPage
@@ -891,12 +892,21 @@ internal fun resolveRoundArgs(rawArgs: String): String {
  * bookkeeping owned by `CrawlRoundRunner`'s `depths` map and is never re-derived
  * from a URL.
  *
+ * The browser channel **is** embedded (`-channel`).  A discovered URL is fetched
+ * by the shared task loop, not by the crawl's own session, so the session config
+ * — where the channel normally lives — is not in effect for it.  Without the
+ * marker the loop fetches out-pages with the server's default channel, and a
+ * crawl on another engine (moli) silently runs its out-pages on Chrome.
+ *
  * @param expandable whether the loaded page may discover further links
  *   (depth >= 2 rounds submit children; a depth-1 round does not, so it does not
  *   carry an out-link selector that nothing would read).
  */
 internal fun buildLinkArgs(options: LoadOptions, expandable: Boolean): String {
     val parts = mutableListOf("-parse")
+    options.conf.get(BROWSER_CHANNEL)?.trim()?.takeIf { it.isNotEmpty() }?.let {
+        parts.add("-channel \"$it\"")
+    }
     if (expandable) {
         if (options.outLinkSelector.isNotBlank()) {
             parts.add("-outLink \"${options.outLinkSelector}\"")

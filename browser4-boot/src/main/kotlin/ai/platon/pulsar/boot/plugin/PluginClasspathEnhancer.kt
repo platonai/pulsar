@@ -1,6 +1,7 @@
 package ai.platon.pulsar.boot.plugin
 
 import ai.platon.browser4.behavior.BrowserBehavior
+import ai.platon.pulsar.protocol.browser.attach.CdpBrowserConnectorRegistry
 import ai.platon.pulsar.protocol.browser.resolver.BrowserBinaryResolverRegistry
 import ai.platon.pulsar.skeleton.plugin.Browser4Version
 import ai.platon.pulsar.skeleton.plugin.PluginManifest
@@ -91,6 +92,7 @@ object PluginClasspathEnhancer {
         Thread.currentThread().contextClassLoader = loader
         BrowserBehavior.registerProviderClassLoader(loader)
         BrowserBinaryResolverRegistry.registerProviderClassLoader(loader)
+        CdpBrowserConnectorRegistry.registerProviderClassLoader(loader)
 
         logger.info("Plugin classpath enhanced ({} JARs)", jarUrls.size)
     }
@@ -167,6 +169,7 @@ object PluginClasspathEnhancer {
         if (loader != null) {
             BrowserBehavior.unregisterProviderClassLoader(loader)
             BrowserBinaryResolverRegistry.unregisterProviderClassLoader(loader)
+            CdpBrowserConnectorRegistry.unregisterProviderClassLoader(loader)
             try {
                 loader.close()
                 logger.info("Plugin classloader closed; file handles released")

@@ -5558,6 +5558,26 @@ struct CdpProbe {
 }
 
 impl CdpProbe {
+    /// The all-negative probe a candidate starts from: nothing is known until
+    /// the HTTP round trip answers, but a published socket path is already
+    /// usable for a WebSocket-only endpoint.
+    fn unprobed(candidate: CdpCandidate) -> Self {
+        let browser_ws_url = candidate
+            .browser_ws_path
+            .as_deref()
+            .map(|path| format!("ws://localhost:{}{path}", candidate.port));
+        Self {
+            candidate,
+            listening: false,
+            http_discovery: false,
+            version_status: None,
+            browser: None,
+            page_targets: None,
+            page_urls: Vec::new(),
+            browser_ws_url,
+        }
+    }
+
     /// HTTP attachability: the endpoint lists at least one page target, which is
     /// what the `/json`-based driver needs.
     fn attachable(&self) -> bool {
@@ -5829,6 +5849,11 @@ pub fn browser_family_of_process_line(line: &str) -> Option<&'static str> {
         if stem.starts_with("ego") {
             return Some("ego-lite");
         }
+        // Brave's binary is `brave.exe` / `Brave Browser`; its UA never says
+        // "Brave", so the executable stem is the only identification.
+        if stem.starts_with("brave") {
+            return Some("brave");
+        }
         if stem.starts_with("chrome") || stem.starts_with("chromium") || stem.starts_with("google-chrome") {
             return Some("chrome");
         }
@@ -5845,6 +5870,8 @@ pub fn browser_family_of_process_line(line: &str) -> Option<&'static str> {
         Some("edge")
     } else if lower.contains("ego.exe") || lower.contains("ego lite") || lower.contains("citro") {
         Some("ego-lite")
+    } else if lower.contains("brave") {
+        Some("brave")
     } else if lower.contains("chrome.exe") || lower.contains("chromium") || lower.contains("chrome") {
         Some("chrome")
     } else {
@@ -6031,11 +6058,19 @@ fn browser_user_data_roots(channel: &BrowserChannel) -> Vec<PathBuf> {
     }
 
     let edge = is_edge_channel(channel);
+    let brave = matches!(channel, BrowserChannel::Brave | BrowserChannel::BraveBeta);
 
     #[cfg(target_os = "windows")]
     {
         if let Ok(local) = env::var("LOCALAPPDATA") {
             let base = PathBuf::from(local);
+            if brave {
+                roots.push(
+                    base.join("BraveSoftware")
+                        .join("Brave-Browser")
+                        .join("User Data"),
+                );
+            }
             let edge_root = base.join("Microsoft").join("Edge").join("User Data");
             let chrome_root = base.join("Google").join("Chrome").join("User Data");
             roots.push(if edge { edge_root.clone() } else { chrome_root.clone() });
@@ -6046,6 +6081,9 @@ fn browser_user_data_roots(channel: &BrowserChannel) -> Vec<PathBuf> {
     {
         if let Ok(home) = env::var("HOME") {
             let base = PathBuf::from(home).join("Library").join("Application Support");
+            if brave {
+                roots.push(base.join("BraveSoftware").join("Brave-Browser"));
+            }
             let edge_root = base.join("Microsoft Edge");
             let chrome_root = base.join("Google").join("Chrome");
             roots.push(if edge { edge_root.clone() } else { chrome_root.clone() });
@@ -6056,6 +6094,9 @@ fn browser_user_data_roots(channel: &BrowserChannel) -> Vec<PathBuf> {
     {
         if let Ok(home) = env::var("HOME") {
             let base = PathBuf::from(home).join(".config");
+            if brave {
+                roots.push(base.join("BraveSoftware").join("Brave-Browser"));
+            }
             let edge_root = base.join("microsoft-edge");
             let chrome_root = base.join("google-chrome");
             roots.push(if edge { edge_root.clone() } else { chrome_root.clone() });
@@ -6121,37 +6162,41 @@ fn process_listener_candidates(_executable_name: &str) -> Vec<CdpCandidate> {
     Vec::new()
 }
 
+/// How long a CDP HTTP probe may take, per request.  Localhost answers in
+/// milliseconds; the ceiling only bounds a wedged port.
+const CDP_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// The client every CDP probe uses.
+///
+/// One client per process (not per port) keeps the connection pool warm when
+/// several ports are probed in parallel, which is what makes `discover` fast
+/// enough to stay a preflight.
+fn cdp_probe_client() -> Option<reqwest::blocking::Client> {
+    reqwest::blocking::Client::builder()
+        .timeout(CDP_PROBE_TIMEOUT)
+        .build()
+        .ok()
+}
+
 /// Probe one candidate: is anything listening, does it serve HTTP discovery, how
 /// many page targets does it list, and what browser-level WebSocket does it
 /// publish?
 fn probe_cdp_candidate(candidate: CdpCandidate) -> CdpProbe {
+    match cdp_probe_client() {
+        Some(client) => probe_cdp_candidate_with(&client, candidate),
+        None => CdpProbe::unprobed(candidate),
+    }
+}
+
+/// [probe_cdp_candidate] over a caller-provided client, so a batch of ports can
+/// share one connection pool and be probed concurrently.
+fn probe_cdp_candidate_with(client: &reqwest::blocking::Client, candidate: CdpCandidate) -> CdpProbe {
     let port = candidate.port;
-    // The browser socket published next to the port — the only way into an
-    // endpoint that serves no HTTP discovery at all.
-    let published_browser_ws_url = candidate
-        .browser_ws_path
-        .as_deref()
-        .map(|path| format!("ws://localhost:{port}{path}"));
-
-    let mut probe = CdpProbe {
-        candidate,
-        listening: false,
-        http_discovery: false,
-        version_status: None,
-        browser: None,
-        page_targets: None,
-        page_urls: Vec::new(),
-        browser_ws_url: published_browser_ws_url,
-    };
-
-    let Ok(client) = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(2))
-        .build()
-    else {
-        return probe;
-    };
-
-    let version_url = format!("http://localhost:{port}/json/version");
+    let mut probe = CdpProbe::unprobed(candidate);
+    // Probe over IPv4 explicitly: `localhost` may resolve to `::1` first, and a
+    // Chromium debug listener binds 127.0.0.1 only — the failed AAAA attempt
+    // would cost a connect timeout on dual-stack machines.
+    let version_url = format!("http://127.0.0.1:{port}/json/version");
     match client.get(&version_url).send() {
         Ok(response) => {
             // Any HTTP answer proves a listener, even when the path is unknown:
@@ -6183,7 +6228,7 @@ fn probe_cdp_candidate(candidate: CdpCandidate) -> CdpProbe {
     }
 
     if probe.listening {
-        let list_url = format!("http://localhost:{port}/json");
+        let list_url = format!("http://127.0.0.1:{port}/json");
         if let Ok(response) = client.get(&list_url).send() {
             if response.status().is_success() {
                 if let Ok(body) = response.json::<serde_json::Value>() {
@@ -6295,9 +6340,22 @@ pub struct DiscoveredBrowser {
     pub port: u16,
     /// `--user-data-dir=…`, which identifies *which* profile is logged in.
     pub user_data_dir: Option<String>,
-    /// True when `GET /json/version` answered — a browser process can outlive
-    /// its debug listener, so this is what distinguishes a usable endpoint.
+    /// True when the endpoint is attachable over *either* transport: legacy HTTP
+    /// discovery, or a WebSocket-only endpoint whose browser socket is known.
     pub reachable: bool,
+    /// Chrome's built-in remote debugging (`chrome://inspect/#remote-debugging`)
+    /// keeps the browser socket but answers `/json*` with 404, so pages can only
+    /// be listed over WebSocket.
+    pub websocket_only: bool,
+    /// Started with `--headless` / `--headless=new`.
+    ///
+    /// Detected from argv, never from the User-Agent: `--headless=new` reports a
+    /// normal Chrome UA (`HeadlessChrome` only appears in the old headless
+    /// mode), so UA sniffing would miss the common case.
+    pub headless: bool,
+    /// `ws://localhost:<port>/devtools/browser/<uuid>` when the endpoint
+    /// published it — what a WebSocket-only endpoint must be attached by.
+    pub browser_ws_url: Option<String>,
     /// Identity the endpoint reported (e.g. `Chrome/141.0.7390.55`).
     pub browser: Option<String>,
     /// Page targets the endpoint lists; `None` when it did not answer.
@@ -6346,44 +6404,512 @@ fn discovered_browser_family(line: &str) -> &'static str {
 /// the answer in `<user-data-dir>/DevToolsActivePort`; that file is read so a
 /// Browser4-managed browser is listed too.
 pub fn discover_debuggable_browsers() -> Vec<DiscoveredBrowser> {
-    // Chrome/beta/dev/canary all run `chrome.exe`/`google-chrome*`, so the
-    // family names cover every `--cdp <channel>` the CLI accepts.
-    const BROWSER_PROCESS_NAMES: &[&str] = &["chrome", "chromium", "msedge", "ego"];
+    // Every family Browser4 can drive, including the macOS/Linux spellings of
+    // Edge (`Microsoft Edge`, `microsoft-edge`) and Brave.  A hardcoded
+    // `["chrome","chromium","msedge","ego"]` made `attach --list` blind to those
+    // on every non-Windows machine.
+    discover_debuggable_browsers_from(&browser_processes_command_lines(
+        &system_browser_process_names(),
+    ))
+}
 
-    let mut discovered: Vec<DiscoveredBrowser> = Vec::new();
+/// How many ports `discover` probes at once.
+///
+/// The ports are independent localhost round trips, so the batch is bound by the
+/// slowest one instead of their sum — five automation browsers used to cost five
+/// sequential probe budgets. Eight keeps the thread count modest while still
+/// collapsing a typical machine (2–6 ports) into one round.
+const DISCOVER_PROBE_THREADS: usize = 8;
+
+/// The `--cdp` channel that drives a discovered family.
+fn channel_for_family(family: &str) -> Option<BrowserChannel> {
+    match family {
+        "chrome" => Some(BrowserChannel::Chrome),
+        "edge" => Some(BrowserChannel::MsEdge),
+        "brave" => Some(BrowserChannel::Brave),
+        "ego-lite" => Some(BrowserChannel::EgoLite),
+        _ => None,
+    }
+}
+
+/// The `--cdp` value a user types for a discovered family, when it has one.
+pub fn channel_name_for_family(family: &str) -> Option<&'static str> {
+    match family {
+        "chrome" => Some("chrome"),
+        "edge" => Some("msedge"),
+        "brave" => Some("brave"),
+        "ego-lite" => Some("ego-lite"),
+        _ => None,
+    }
+}
+
+/// The primary profile root of a family — the directory a browser uses when it
+/// was started without `--user-data-dir`.
+pub fn conventional_profile_root(family: &str) -> Option<PathBuf> {
+    channel_for_family(family)
+        .and_then(|channel| browser_user_data_roots(&channel).into_iter().next())
+}
+
+/// `ws://localhost:<port><path>` for a port published in any known profile's
+/// `DevToolsActivePort` file.
+///
+/// Chrome's built-in remote debugging writes the browser socket here and serves
+/// no `/json`, so this is the only way to reach it from a bare port.
+fn published_browser_ws_url_for_port(port: u16) -> Option<String> {
+    for family in system_browser_families() {
+        let Some(channel) = channel_for_family(family.label) else {
+            continue;
+        };
+        for root in browser_user_data_roots(&channel) {
+            let Some(active) = read_devtools_active_port(&root) else {
+                continue;
+            };
+            if active.port == port {
+                if let Some(path) = active.browser_path {
+                    return Some(format!("ws://localhost:{port}{path}"));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Upgrade a bare `--cdp <port>` whose endpoint only speaks WebSocket.
+///
+/// A browser started with `--remote-debugging-port=N` serves `/json`, and the
+/// HTTP endpoint is what sessions record, so it is kept. Chrome's built-in
+/// mode serves `/json` as 404 — attaching to the constructed HTTP endpoint
+/// would fail every request — but it publishes a browser-level socket, which is
+/// a first-class CDP endpoint. Blocking: called from `spawn_blocking`.
+pub fn upgrade_explicit_port_endpoint(port: u16, http_endpoint: String) -> String {
+    let Some(websocket) = published_browser_ws_url_for_port(port) else {
+        return http_endpoint;
+    };
+    let probe = probe_cdp_candidate(CdpCandidate::new(port, CdpCandidateSource::DevToolsActivePort));
+    if probe.http_discovery {
+        http_endpoint
+    } else {
+        websocket
+    }
+}
+
+/// A browser that may expose a CDP port, before it is probed.
+struct PendingBrowser {
+    family: &'static str,
+    port: u16,
+    /// `/devtools/browser/<uuid>` published next to the port; the only way into
+    /// a WebSocket-only endpoint.
+    browser_ws_path: Option<String>,
+    user_data_dir: Option<String>,
+    /// `--headless` / `--headless=new` on the command line.
+    headless: bool,
+    /// `true` when `--remote-debugging-port=N` named the port: the flag proves a
+    /// CDP endpoint was requested, so a dead port is still reported as
+    /// unreachable rather than silently dropped.
+    ///
+    /// `false` when the port came from a `DevToolsActivePort` file that has no
+    /// flag behind it (Chrome's built-in `chrome://inspect/#remote-debugging`
+    /// toggle). That file survives an unclean exit, so such a candidate must
+    /// prove a listener or it is not listed at all.
+    from_flag: bool,
+}
+
+/// [discover_debuggable_browsers] over an already-collected process scan, with
+/// the per-port probes running concurrently.
+///
+/// The process scan is the caller's because other sections (`discover`'s
+/// inventory, `list --browsers`) need the very same lines: running it again is
+/// what made the preflight pay for two OS queries.
+pub fn discover_debuggable_browsers_from(process_lines: &[String]) -> Vec<DiscoveredBrowser> {
+    let pending = pending_browsers(process_lines);
+    let candidates: Vec<CdpCandidate> = pending
+        .iter()
+        .map(|browser| {
+            CdpCandidate::with_browser_ws_path(
+                browser.port,
+                browser.browser_ws_path.clone(),
+                if browser.from_flag {
+                    CdpCandidateSource::ProcessFlag
+                } else {
+                    CdpCandidateSource::DevToolsActivePort
+                },
+            )
+        })
+        .collect();
+    let probed = probe_cdp_ports_parallel(&candidates);
+
+    let mut discovered: Vec<DiscoveredBrowser> = pending
+        .into_iter()
+        .zip(probed)
+        .filter(|(browser, probe)| {
+            browser.from_flag
+                || probe.listening
+                || probe.http_discovery
+                || probe.websocket_attachable()
+        })
+        .map(|(browser, probe)| {
+            let reachable = probe.attachable_any();
+            let websocket_only = probe.websocket_only();
+            DiscoveredBrowser {
+                family: browser.family,
+                port: browser.port,
+                user_data_dir: browser.user_data_dir,
+                reachable,
+                websocket_only,
+                headless: browser.headless,
+                browser_ws_url: probe.browser_ws_url,
+                browser: probe.browser,
+                page_targets: probe.page_targets,
+                page_urls: probe.page_urls,
+            }
+        })
+        .collect();
+
+    discovered.sort_by_key(|browser| browser.port);
+    discovered
+}
+
+/// Whether the command line opted into headless mode.
+///
+/// Only argv is reliable: `--headless=new` reports a normal Chrome User-Agent,
+/// so the `HeadlessChrome` UA marker that older headless builds produced is no
+/// longer evidence.
+fn is_headless_command_line(line: &str) -> bool {
+    line.split_whitespace().any(|token| {
+        let token = token.trim_matches('"');
+        token == "--headless" || token.starts_with("--headless=")
+    })
+}
+
+/// Turn process command lines into CDP candidates.
+///
+/// A browser started with `--remote-debugging-port` is found from the flag. A
+/// browser where the user enabled the built-in
+/// `chrome://inspect/#remote-debugging` toggle carries **no flag at all** — it
+/// only writes `DevToolsActivePort` next to its profile, which is why this mode
+/// used to be invisible to `discover` while `attach --cdp <channel>` already
+/// supported it.
+fn pending_browsers(process_lines: &[String]) -> Vec<PendingBrowser> {
+    pending_browsers_with_roots(process_lines, |family| {
+        channel_for_family(family)
+            .map(|channel| browser_user_data_roots(&channel).into_iter().take(1).collect())
+            .unwrap_or_default()
+    })
+}
+
+/// [pending_browsers] with the conventional profile roots injected, so the
+/// no-flag (built-in debugging) path can be tested without touching the real
+/// browser profiles.
+fn pending_browsers_with_roots(
+    process_lines: &[String],
+    roots_for: impl Fn(&str) -> Vec<PathBuf>,
+) -> Vec<PendingBrowser> {
     let mut seen_ports: Vec<u16> = Vec::new();
+    let mut pending: Vec<PendingBrowser> = Vec::new();
 
-    for line in browser_processes_command_lines(BROWSER_PROCESS_NAMES) {
-        let user_data_dirs = parse_user_data_dirs_from_line(&line);
-        let port = match parse_remote_debugging_port(std::slice::from_ref(&line)) {
+    for line in process_lines {
+        let family = discovered_browser_family(line);
+        let user_data_dirs = parse_user_data_dirs_from_line(line);
+
+        let found = match parse_remote_debugging_port(std::slice::from_ref(line)) {
+            // An explicit random port: the browser publishes the answer.
             Some(0) => user_data_dirs
                 .iter()
                 .find_map(|dir| read_devtools_active_port(dir))
-                .map(|active| active.port),
-            other => other.filter(|port| *port != 0),
+                .map(|active| (active.port, active.browser_path, false)),
+            Some(port) => Some((port, None, true)),
+            None => {
+                // No flag — only the built-in toggle publishes a socket. Consult
+                // the family's own profile root (never another family's: that
+                // would attribute one browser's endpoint to another).
+                let roots = roots_for(family);
+                user_data_dirs
+                    .iter()
+                    .chain(roots.iter())
+                    .find_map(|dir| read_devtools_active_port(dir))
+                    .map(|active| (active.port, active.browser_path, false))
+            }
         };
-        let Some(port) = port else {
+        let Some((port, browser_ws_path, from_flag)) = found else {
             continue;
         };
         if seen_ports.contains(&port) {
             continue;
         }
         seen_ports.push(port);
-
-        let probe = probe_cdp_candidate(CdpCandidate::new(port, CdpCandidateSource::ProcessFlag));
-        discovered.push(DiscoveredBrowser {
-            family: discovered_browser_family(&line),
+        pending.push(PendingBrowser {
+            family,
             port,
+            browser_ws_path,
             user_data_dir: user_data_dirs.first().map(|dir| dir.display().to_string()),
-            reachable: probe.http_discovery,
-            browser: probe.browser,
-            page_targets: probe.page_targets,
-            page_urls: probe.page_urls,
+            headless: is_headless_command_line(line),
+            from_flag,
         });
     }
 
-    discovered.sort_by_key(|browser| browser.port);
-    discovered
+    pending
+}
+
+/// Probe every candidate concurrently, returning one probe per input, in input
+/// order.
+///
+/// Results are stored by index rather than by completion order: the caller's
+/// listing must stay deterministic (sorted by port) even though the slowest port
+/// decides when the batch finishes.
+fn probe_cdp_ports_parallel(candidates: &[CdpCandidate]) -> Vec<CdpProbe> {
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let Some(client) = cdp_probe_client() else {
+        return candidates
+            .iter()
+            .cloned()
+            .map(CdpProbe::unprobed)
+            .collect();
+    };
+
+    let workers = candidates.len().min(DISCOVER_PROBE_THREADS);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            let sender = sender.clone();
+            let next = &next;
+            let client = &client;
+            scope.spawn(move || loop {
+                let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(candidate) = candidates.get(index) else {
+                    break;
+                };
+                let probe = probe_cdp_candidate_with(client, candidate.clone());
+                if sender.send((index, probe)).is_err() {
+                    break;
+                }
+            });
+        }
+    });
+    // The scope only ends once every worker finished, so dropping the original
+    // sender here ends `receiver` deterministically.
+    drop(sender);
+
+    let mut ordered: Vec<Option<CdpProbe>> = (0..candidates.len()).map(|_| None).collect();
+    for (index, probe) in receiver {
+        if let Some(slot) = ordered.get_mut(index) {
+            *slot = Some(probe);
+        }
+    }
+    ordered.into_iter().flatten().collect()
+}
+
+/// The client-side half of `discover`: one process scan plus one probe batch,
+/// optionally reused from a short-lived cache.
+#[derive(Debug, Clone)]
+pub struct DiscoverySnapshot {
+    /// Command lines of every browser family Browser4 knows, as returned by
+    /// [browser_processes_command_lines].
+    pub process_lines: Vec<String>,
+    /// Browsers exposing a remote debugging port, in port order.
+    pub debuggable: Vec<DiscoveredBrowser>,
+    /// How old the reused scan is; `None` when this call performed the scan.
+    pub cache_age: Option<Duration>,
+}
+
+/// Environment variable that tunes the client-side discovery cache.
+///
+/// A value of `0` disables both reading and writing the cache. The default is
+/// deliberately short: a browser listed as running must not survive long enough
+/// to send an agent to a process the user has since closed.
+const DISCOVER_CACHE_TTL_ENV: &str = "BROWSER4_CLI_DISCOVER_CACHE_TTL_SECS";
+
+/// Default lifetime of a cached client-side scan, in seconds.
+const DISCOVER_CACHE_TTL_SECS: u64 = 15;
+
+/// Cache file name inside the CLI state directory.
+const DISCOVER_CACHE_FILE: &str = "discover-cache.json";
+
+/// Cache schema version; a mismatch is treated as a miss.
+const DISCOVER_CACHE_VERSION: u32 = 3;
+
+/// Parse [DISCOVER_CACHE_TTL_ENV]; `None` means the cache is disabled.
+fn discover_cache_ttl_from(raw: Option<&str>) -> Option<Duration> {
+    let secs = match raw {
+        Some(value) => match value.trim().parse::<u64>() {
+            Ok(secs) => secs,
+            Err(_) => DISCOVER_CACHE_TTL_SECS,
+        },
+        None => DISCOVER_CACHE_TTL_SECS,
+    };
+    (secs > 0).then(|| Duration::from_secs(secs))
+}
+
+/// Whether a cached snapshot written at `created_ms` is still usable at
+/// `now_ms`.
+fn discover_cache_is_fresh(created_ms: u64, now_ms: u64, ttl: Duration) -> bool {
+    let age = now_ms.saturating_sub(created_ms);
+    age <= ttl.as_millis() as u64
+}
+
+/// The serialized cache shape. Kept separate from [DiscoveredBrowser] because
+/// `family` is a `&'static str` there and a borrowed string cannot be decoded.
+#[derive(Debug, Serialize, Deserialize)]
+struct CachedDiscovery {
+    version: u32,
+    created_ms: u64,
+    process_lines: Vec<String>,
+    browsers: Vec<CachedDiscoveredBrowser>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct CachedDiscoveredBrowser {
+    family: String,
+    port: u16,
+    user_data_dir: Option<String>,
+    reachable: bool,
+    websocket_only: bool,
+    headless: bool,
+    browser_ws_url: Option<String>,
+    browser: Option<String>,
+    page_targets: Option<usize>,
+    page_urls: Vec<String>,
+}
+
+/// Map a cached family label back to the closed set of static labels
+/// [discovered_browser_family] produces.
+fn cached_family_static(family: &str) -> &'static str {
+    match family {
+        "chrome" => "chrome",
+        "edge" => "edge",
+        "ego-lite" => "ego-lite",
+        _ => "unknown",
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Where the discovery cache lives, or `None` when the state directory cannot be
+/// resolved.
+fn discovery_cache_path() -> Option<PathBuf> {
+    Some(crate::state::effective_state_dir().0.join(DISCOVER_CACHE_FILE))
+}
+
+fn read_discovery_cache_from(
+    path: &Path,
+    ttl: Duration,
+) -> Option<(Vec<String>, Vec<DiscoveredBrowser>, Duration)> {
+    let text = fs::read_to_string(path).ok()?;
+    let cached: CachedDiscovery = serde_json::from_str(&text).ok()?;
+    if cached.version != DISCOVER_CACHE_VERSION {
+        return None;
+    }
+    let now = now_ms();
+    if !discover_cache_is_fresh(cached.created_ms, now, ttl) {
+        return None;
+    }
+    let browsers = cached
+        .browsers
+        .into_iter()
+        .map(|browser| DiscoveredBrowser {
+            family: cached_family_static(&browser.family),
+            port: browser.port,
+            user_data_dir: browser.user_data_dir,
+            reachable: browser.reachable,
+            websocket_only: browser.websocket_only,
+            headless: browser.headless,
+            browser_ws_url: browser.browser_ws_url,
+            browser: browser.browser,
+            page_targets: browser.page_targets,
+            page_urls: browser.page_urls,
+        })
+        .collect();
+    Some((
+        cached.process_lines,
+        browsers,
+        Duration::from_millis(now.saturating_sub(cached.created_ms)),
+    ))
+}
+
+fn write_discovery_cache_to(
+    path: &Path,
+    process_lines: &[String],
+    debuggable: &[DiscoveredBrowser],
+) -> std::io::Result<()> {
+    let cached = CachedDiscovery {
+        version: DISCOVER_CACHE_VERSION,
+        created_ms: now_ms(),
+        process_lines: process_lines.to_vec(),
+        browsers: debuggable
+            .iter()
+            .map(|browser| CachedDiscoveredBrowser {
+                family: browser.family.to_string(),
+                port: browser.port,
+                user_data_dir: browser.user_data_dir.clone(),
+                reachable: browser.reachable,
+                websocket_only: browser.websocket_only,
+                headless: browser.headless,
+                browser_ws_url: browser.browser_ws_url.clone(),
+                browser: browser.browser.clone(),
+                page_targets: browser.page_targets,
+                page_urls: browser.page_urls.clone(),
+            })
+            .collect(),
+    };
+    let json = serde_json::to_string(&cached)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    // A pid-suffixed temp name: two CLIs started in the same second must not
+    // write to the same temp file and then rename each other's partial content
+    // into place.
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    fs::write(&tmp, json)?;
+    fs::rename(tmp, path)
+}
+
+/// Collect the client-side discovery inputs once, reusing a recent scan when it
+/// is still fresh.
+///
+/// The cache covers the expensive, slow-moving part only (process command lines
+/// and per-port probe results). Session bindings (`SESSION` column) are read
+/// live by the caller, so a reused scan never claims a session the CLI has since
+/// dropped. `refresh` forces a fresh scan and rewrites the cache.
+pub fn collect_discovery_snapshot(refresh: bool) -> DiscoverySnapshot {
+    let ttl = discover_cache_ttl_from(std::env::var(DISCOVER_CACHE_TTL_ENV).ok().as_deref());
+    let path = ttl.and_then(|_| {
+        if refresh {
+            None
+        } else {
+            discovery_cache_path()
+        }
+    });
+    if let (Some(path), Some(ttl)) = (path.as_deref(), ttl) {
+        if let Some((process_lines, debuggable, cache_age)) = read_discovery_cache_from(path, ttl) {
+            return DiscoverySnapshot {
+                process_lines,
+                debuggable,
+                cache_age: Some(cache_age),
+            };
+        }
+    }
+
+    let process_lines = browser_processes_command_lines(&system_browser_process_names());
+    let debuggable = discover_debuggable_browsers_from(&process_lines);
+    if let (Some(ttl), Some(path)) = (ttl, discovery_cache_path()) {
+        if ttl.as_secs() > 0 {
+            // Best effort: a read-only state directory must not fail discovery.
+            let _ = write_discovery_cache_to(&path, &process_lines, &debuggable);
+        }
+    }
+    DiscoverySnapshot {
+        process_lines,
+        debuggable,
+        cache_age: None,
+    }
 }
 
 /// One row in the system browser inventory produced by
@@ -6467,6 +6993,31 @@ pub fn system_browser_families() -> &'static [SystemBrowserFamily] {
             },
         },
         SystemBrowserFamily {
+            // Brave is Chromium-based and speaks the same CDP, but it never
+            // announces itself in the UA (`/json/version` reports Chrome), so the
+            // process name is the only reliable signal.
+            label: "brave",
+            process_names: &["brave", "brave-browser", "Brave Browser"],
+            find_installed: || -> Option<PathBuf> {
+                let candidates: &[&str] = if cfg!(target_os = "windows") {
+                    &[
+                        r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
+                        r"C:\Program Files (x86)\BraveSoftware\Brave-Browser\Application\brave.exe",
+                    ]
+                } else if cfg!(target_os = "macos") {
+                    &["/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"]
+                } else {
+                    &["/usr/bin/brave-browser", "/usr/bin/brave", "/snap/bin/brave"]
+                };
+                for path in candidates {
+                    if std::path::Path::new(path).exists() {
+                        return Some(PathBuf::from(path));
+                    }
+                }
+                find_in_path("brave").or_else(|| find_in_path("brave-browser"))
+            },
+        },
+        SystemBrowserFamily {
             label: "ego-lite",
             process_names: &["ego"],
             find_installed: || -> Option<PathBuf> {
@@ -6504,24 +7055,13 @@ pub fn system_browser_process_names() -> Vec<&'static str> {
 
 /// The family rows of the system browser inventory: installed or not, running
 /// or not, debug port(s), reachability, CDP identity, and page target count —
-/// the inventory behind `list --browsers`.
+/// the inventory behind `list --browsers` and the second section of `discover`.
 ///
-/// Both inputs come from the caller because other callers share them:
-/// `process_lines` is what [browser_processes_command_lines] returned for
+/// Both inputs come from the caller because callers share them: `process_lines`
+/// is what [browser_processes_command_lines] returned for
 /// [system_browser_process_names], and `debuggable` is what
-/// [discover_debuggable_browsers] returned.  Collecting either one here again
-/// is what made `discover` pay for three OS process queries.
-/// The system browser inventory for this machine: one row per family, built from one
-/// process scan and one debuggable-browser probe.
-///
-/// Blocking (process query + HTTP probes). Callers on the async runtime wrap it in
-/// `spawn_blocking`, exactly like `discover_debuggable_browsers` in `attach --list`.
-pub fn discover_system_browser_inventory() -> Vec<SystemBrowserRow> {
-    let process_lines = browser_processes_command_lines(&system_browser_process_names());
-    let debuggable = discover_debuggable_browsers();
-    system_browser_inventory_from(&process_lines, &debuggable)
-}
-
+/// [discover_debuggable_browsers_from] returned.  Collecting either one here
+/// again is what made `discover` pay for three OS process queries.
 pub fn system_browser_inventory_from(
     process_lines: &[String],
     debuggable: &[DiscoveredBrowser],
@@ -6532,13 +7072,19 @@ pub fn system_browser_inventory_from(
         .iter()
         .map(|spec| {
             let path = (spec.find_installed)();
+            // Attribute a line to exactly one family.  Substring matching used
+            // to count an Edge command line as Chrome whenever its path
+            // mentioned "chrome", which then fed Edge's profile into Chrome's
+            // extension scan — the same class of misattribution as #669.
             let family_lines: Vec<&String> = process_lines
                 .iter()
                 .filter(|line| {
-                    let lower = line.to_ascii_lowercase();
-                    spec.process_names
-                        .iter()
-                        .any(|name| lower.contains(&name.to_ascii_lowercase()))
+                    // Firefox has no CDP family in the classifier (it cannot be
+                    // driven), but the inventory still reports whether it runs.
+                    if spec.label == "firefox" {
+                        return line.to_ascii_lowercase().contains("firefox");
+                    }
+                    browser_family_of_process_line(line.as_str()) == Some(spec.label)
                 })
                 .collect();
             let running = family_lines.len();
@@ -6940,14 +7486,16 @@ fn resolve_executable_pid(executable_name: &str) -> Option<String> {
 /// and must not be mistaken for a browser the user runs.
 #[cfg(target_os = "windows")]
 fn windows_process_list(names: &[&str]) -> Option<std::process::Output> {
-    // PowerShell — Get-CimInstance is the modern replacement for wmic.
+    // Filter inside WMI.  `Get-CimInstance Win32_Process | Where-Object …`
+    // materialises every process first, which costs ~2 s on a busy machine —
+    // and `discover`/attach run this query on every uncached call.
     let name_filter = names
         .iter()
-        .map(|name| format!("$_.Name -ieq '{name}.exe'"))
+        .map(|name| format!("Name='{}'", format!("{name}.exe").replace('\'', "''")))
         .collect::<Vec<_>>()
-        .join(" -or ");
+        .join(" OR ");
     let ps_cmd = format!(
-        "Get-CimInstance Win32_Process | Where-Object {{ {name_filter} }} | Select-Object -ExpandProperty CommandLine"
+        "Get-CimInstance Win32_Process -Filter \"{name_filter}\" | Select-Object -ExpandProperty CommandLine"
     );
     if let Ok(out) = std::process::Command::new("powershell")
         .args(["-NoProfile", "-Command", &ps_cmd])
@@ -16735,6 +17283,9 @@ mod tests {
             port,
             user_data_dir: None,
             reachable: family == "chrome",
+            websocket_only: false,
+            headless: false,
+            browser_ws_url: None,
             browser: Some("Chrome/141.0.7390.55".to_string()),
             page_targets: Some(3),
             page_urls: Vec::new(),
@@ -16753,8 +17304,202 @@ mod tests {
     }
 
     #[test]
-    fn system_browser_inventory_groups_the_given_inputs_by_family() {
-        let chrome = r#""C:\Program Files\Google\Chrome\Application\chrome.exe" --remote-debugging-port=9222 --user-data-dir=C:\profiles\chrome""#;
+    fn discover_cache_ttl_defaults_and_can_be_disabled() {
+        // Unset and malformed values keep the short default; 0 disables the cache
+        // so `discover` never reuses a listing on a machine that changes fast.
+        assert_eq!(
+            Some(Duration::from_secs(DISCOVER_CACHE_TTL_SECS)),
+            discover_cache_ttl_from(None)
+        );
+        assert_eq!(
+            Some(Duration::from_secs(DISCOVER_CACHE_TTL_SECS)),
+            discover_cache_ttl_from(Some("not-a-number"))
+        );
+        assert_eq!(Some(Duration::from_secs(120)), discover_cache_ttl_from(Some("120")));
+        assert_eq!(None, discover_cache_ttl_from(Some("0")));
+        assert_eq!(None, discover_cache_ttl_from(Some(" 0 ")));
+    }
+
+    #[test]
+    fn discover_cache_freshness_is_bounded_by_the_ttl() {
+        let ttl = Duration::from_secs(15);
+        assert!(discover_cache_is_fresh(1_000, 1_500, ttl));
+        assert!(discover_cache_is_fresh(1_000, 16_000, ttl));
+        // Older than the TTL — re-scan, so a closed browser disappears.
+        assert!(!discover_cache_is_fresh(1_000, 16_001, ttl));
+        // A clock that moved backwards must not turn the cache into a miss loop.
+        assert!(discover_cache_is_fresh(2_000, 1_000, ttl));
+    }
+
+    #[test]
+    fn discovery_cache_round_trips_through_the_file() {
+        let temp = tempfile::TempDir::new().expect("temp dir");
+        let path = temp.path().join(DISCOVER_CACHE_FILE);
+        let process_lines = vec![
+            r#""C:\Chrome\chrome.exe" --remote-debugging-port=9222 --user-data-dir=C:\p"#.to_string(),
+        ];
+        let browsers = vec![DiscoveredBrowser {
+            family: "chrome",
+            port: 9222,
+            user_data_dir: Some(r"C:\p".to_string()),
+            reachable: true,
+            websocket_only: false,
+            headless: false,
+            browser_ws_url: Some(
+                "ws://localhost:9222/devtools/browser/8b91cacf-0000-0000-0000-000000000000"
+                    .to_string(),
+            ),
+            browser: Some("Chrome/141.0.7390.55".to_string()),
+            page_targets: Some(2),
+            page_urls: vec!["https://a.test/".to_string()],
+        }];
+
+        write_discovery_cache_to(&path, &process_lines, &browsers).expect("write cache");
+        let (cached_lines, cached_browsers, age) =
+            read_discovery_cache_from(&path, Duration::from_secs(60)).expect("fresh cache");
+
+        assert_eq!(process_lines, cached_lines);
+        assert_eq!(browsers, cached_browsers);
+        assert!(age < Duration::from_secs(60), "unexpected age: {age:?}");
+
+        // A schema bump invalidates rather than misreads the file.
+        let bumped = std::fs::read_to_string(&path)
+            .expect("read")
+            .replace(
+                &format!("\"version\":{}", DISCOVER_CACHE_VERSION),
+                &format!("\"version\":{}", DISCOVER_CACHE_VERSION + 1),
+            );
+        std::fs::write(&path, bumped).expect("write bumped");
+        assert!(read_discovery_cache_from(&path, Duration::from_secs(60)).is_none());
+    }
+
+    #[test]
+    fn discover_from_process_lines_dedupes_and_sorts_ports() {
+        let first = closed_local_port();
+        let second = closed_local_port();
+        let (low, high) = if first < second { (first, second) } else { (second, first) };
+        let lines = vec![
+            format!(r#""C:\Chrome\chrome.exe" --remote-debugging-port={high}"#),
+            // The same port twice: one entry, not two probes.
+            format!(r#""C:\Chrome\chrome.exe" --remote-debugging-port={high}"#),
+            format!(r#""C:\Chrome\chrome.exe" --remote-debugging-port={low}"#),
+        ];
+
+        let discovered = discover_debuggable_browsers_from(&lines);
+
+        // Probing is concurrent, but the listing stays deterministic and the
+        // closed ports are reported as not reachable rather than dropped.
+        let ports: Vec<u16> = discovered.iter().map(|browser| browser.port).collect();
+        assert_eq!(vec![low, high], ports);
+        assert!(discovered.iter().all(|browser| !browser.reachable));
+        assert!(discovered.iter().all(|browser| browser.family == "chrome"));
+    }
+
+    #[test]
+    fn parallel_probes_keep_input_order() {
+        let ports: Vec<u16> = (0..3).map(|_| closed_local_port()).collect();
+        let candidates: Vec<CdpCandidate> = ports
+            .iter()
+            .map(|port| CdpCandidate::new(*port, CdpCandidateSource::ProcessFlag))
+            .collect();
+
+        let probes = probe_cdp_ports_parallel(&candidates);
+
+        assert_eq!(ports.len(), probes.len());
+        for (port, probe) in ports.iter().zip(probes.iter()) {
+            assert_eq!(*port, probe.candidate.port);
+            assert!(!probe.http_discovery);
+        }
+    }
+
+    #[test]
+    fn headless_is_detected_from_argv_only() {
+        // `--headless=new` reports a normal Chrome UA, so UA sniffing cannot
+        // find it; the flag is the only reliable evidence.
+        assert!(is_headless_command_line(
+            r#""C:\chrome.exe" --headless=new --remote-debugging-port=9455"#
+        ));
+        assert!(is_headless_command_line("chrome --headless"));
+        // Near-miss flags must not count.
+        assert!(!is_headless_command_line("chrome --disable-headless"));
+        assert!(!is_headless_command_line("chrome --headless-shell-note"));
+    }
+
+    #[test]
+    fn pending_browsers_finds_built_in_debugging_without_a_flag() {
+        // Chrome ≥144's built-in "Allow remote debugging" toggle writes only
+        // `DevToolsActivePort` — no `--remote-debugging-port` anywhere — so the
+        // endpoint used to be invisible to `discover` although `attach --cdp
+        // chrome` already supported it.
+        let temp = tempfile::TempDir::new().expect("temp dir");
+        let profile = temp.path().join("User Data");
+        std::fs::create_dir_all(&profile).expect("profile dir");
+        std::fs::write(
+            profile.join("DevToolsActivePort"),
+            "4999\n/devtools/browser/8b91cacf-1111-2222-3333-444455556666\n",
+        )
+        .expect("write active port");
+
+        let lines = vec![r#""C:\Program Files\Google\Chrome\Application\chrome.exe""#.to_string()];
+        let pending = pending_browsers_with_roots(&lines, |family| {
+            if family == "chrome" {
+                vec![profile.clone()]
+            } else {
+                Vec::new()
+            }
+        });
+
+        assert_eq!(1, pending.len());
+        assert_eq!("chrome", pending[0].family);
+        assert_eq!(4999, pending[0].port);
+        assert!(!pending[0].from_flag, "a file-derived port must prove itself");
+        assert_eq!(
+            Some("/devtools/browser/8b91cacf-1111-2222-3333-444455556666"),
+            pending[0].browser_ws_path.as_deref()
+        );
+    }
+
+    #[test]
+    fn pending_browsers_does_not_borrow_another_familys_profile_root() {
+        // An Edge command line must not pick up Chrome's published port just
+        // because both roots exist on the machine.
+        let temp = tempfile::TempDir::new().expect("temp dir");
+        let chrome_root = temp.path().join("Chrome");
+        let edge_root = temp.path().join("Edge");
+        std::fs::create_dir_all(&chrome_root).expect("chrome root");
+        std::fs::create_dir_all(&edge_root).expect("edge root");
+        std::fs::write(chrome_root.join("DevToolsActivePort"), "5001\n").expect("write");
+
+        let lines = vec!["/opt/microsoft-edge/msedge --no-first-run".to_string()];
+        let pending = pending_browsers_with_roots(&lines, |family| match family {
+            "chrome" => vec![chrome_root.clone()],
+            "edge" => vec![edge_root.clone()],
+            _ => Vec::new(),
+        });
+
+        assert!(pending.is_empty(), "Edge must not report Chrome's port");
+    }
+
+    #[test]
+    fn channel_names_cover_every_discovered_family() {
+        assert_eq!(Some("chrome"), channel_name_for_family("chrome"));
+        assert_eq!(Some("msedge"), channel_name_for_family("edge"));
+        assert_eq!(Some("brave"), channel_name_for_family("brave"));
+        assert_eq!(Some("ego-lite"), channel_name_for_family("ego-lite"));
+        assert_eq!(None, channel_name_for_family("unknown"));
+    }
+
+    /// A localhost port nothing listens on, so a probe fails fast and
+    /// deterministically.
+    fn closed_local_port() -> u16 {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        drop(listener);
+        port
+    }
+
+    #[test]
+    fn system_browser_inventory_groups_the_given_inputs_by_family() {        let chrome = r#""C:\Program Files\Google\Chrome\Application\chrome.exe" --remote-debugging-port=9222 --user-data-dir=C:\profiles\chrome""#;
         let edge = r#""C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" --user-data-dir=C:\profiles\edge""#;
         let debuggable = vec![
             a_discovered_browser("chrome", 9222),

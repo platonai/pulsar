@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.DisplayName
@@ -341,6 +342,11 @@ class CdpEndpointVerificationTest {
         assertEquals(null, PulsarSessionManager.browserLevelWebSocketUrl("http://127.0.0.1:9222"))
         assertEquals(null, PulsarSessionManager.browserLevelWebSocketUrl("127.0.0.1:9222"))
         assertEquals(null, PulsarSessionManager.browserLevelWebSocketUrl(""))
+
+        // A bare root socket is not a Chrome route: the core leaves it alone and only a
+        // `compat.patch` provider may claim it (see attach_browser's compat hook).
+        assertEquals(null, PulsarSessionManager.browserLevelWebSocketUrl("ws://127.0.0.1:9405/"))
+        assertEquals(null, PulsarSessionManager.browserLevelWebSocketUrl("  ws://127.0.0.1:9405 "))
     }
 
     @Test
@@ -353,6 +359,98 @@ class CdpEndpointVerificationTest {
             PulsarSessionManager.normalizeCdpEndpoint("ws://localhost:9222/devtools/browser/x", 9222)
         )
         assertEquals("http://example.com:9222", PulsarSessionManager.normalizeCdpEndpoint("http://example.com", 9222))
+    }
+
+    @Test
+    @DisplayName("normalizeCdpEndpoint keeps a wss endpoint on TLS instead of probing http://wss://")
+    fun normalizeCdpEndpointKeepsWssOnTls() {
+        // `wss://` used to fall into the generic branch, producing the host
+        // "wss" ("http://wss://…"): a discovery probe that could only time out.
+        assertEquals(
+            "https://browser.cloud.example.com:9443",
+            PulsarSessionManager.normalizeCdpEndpoint(
+                "wss://browser.cloud.example.com:9443/browser-run?token=abc",
+                9443
+            )
+        )
+        assertEquals(
+            "https://cloud.example.com:443",
+            PulsarSessionManager.normalizeCdpEndpoint("wss://cloud.example.com", 443)
+        )
+    }
+
+    @Test
+    @DisplayName("cdpFormat decides whether an opaque WebSocket is driven or reduced to host:port")
+    fun cdpFormatClassifiesOpaqueWebSockets() {
+        val opaque = "wss://provider.example.com/browser-run?token=abc"
+
+        // The path heuristic cannot know this is a browser-level socket.
+        assertEquals(null, PulsarSessionManager.browserLevelWebSocketUrl(opaque))
+        // An explicit `browser` decision drives it verbatim, query included.
+        assertEquals(opaque, PulsarSessionManager.browserLevelWebSocketUrl(opaque, "browser"))
+        // A `page` decision keeps even Chrome's own browser route on HTTP discovery.
+        assertEquals(
+            null,
+            PulsarSessionManager.browserLevelWebSocketUrl(
+                "ws://127.0.0.1:9222/devtools/browser/x",
+                "page"
+            )
+        )
+        // `auto` and its spellings keep the path heuristic.
+        assertEquals(
+            "ws://127.0.0.1:9222/devtools/browser/x",
+            PulsarSessionManager.browserLevelWebSocketUrl(
+                "ws://127.0.0.1:9222/devtools/browser/x",
+                " AUTO "
+            )
+        )
+        // A non-WebSocket endpoint has nothing to classify, whatever was asked.
+        assertEquals(null, PulsarSessionManager.browserLevelWebSocketUrl("http://127.0.0.1:9222", "browser"))
+    }
+
+    @Test
+    @DisplayName("normalizeCdpFormat refuses an unknown word instead of guessing auto")
+    fun normalizeCdpFormatRefusesUnknownWords() {
+        assertEquals("auto", PulsarSessionManager.normalizeCdpFormat(null))
+        assertEquals("auto", PulsarSessionManager.normalizeCdpFormat("  "))
+        assertEquals("browser", PulsarSessionManager.normalizeCdpFormat(" Browser "))
+        assertEquals("page", PulsarSessionManager.normalizeCdpFormat("PAGE"))
+
+        val error = assertThrows(IllegalArgumentException::class.java) {
+            PulsarSessionManager.normalizeCdpFormat("socket")
+        }
+        assertTrue(
+            error.message.orEmpty().contains("cdpFormat"),
+            "the error must name the argument: ${error.message}"
+        )
+    }
+
+    @Test
+    @DisplayName("webSocketPort reads the URL port and falls back to the TLS default")
+    fun webSocketPortReadsTheUrl() {
+        assertEquals(9222, PulsarSessionManager.webSocketPort("ws://127.0.0.1:9222/devtools/browser/x"))
+        assertEquals(9443, PulsarSessionManager.webSocketPort("wss://provider.example.com:9443/run?token=a"))
+        assertEquals(443, PulsarSessionManager.webSocketPort("wss://provider.example.com/browser-run"))
+        assertEquals(80, PulsarSessionManager.webSocketPort("ws://provider.example.com/browser-run"))
+    }
+
+    @Test
+    @DisplayName("opaqueBrowserSocketHint names the flag only for a path-classified WebSocket")
+    fun opaqueBrowserSocketHintOnlyForPathClassifiedWebSockets() {
+        val opaque = "wss://provider.example.com/browser-run?token=abc"
+        val hint = PulsarSessionManager.opaqueBrowserSocketHint(opaque)
+        assertNotNull(hint, "an opaque ws URL classified by path needs the hint")
+        assertTrue(hint!!.contains("--cdp-format browser"), "got: $hint")
+
+        // Chrome's route is classified correctly; an explicit decision needs no hint.
+        assertEquals(
+            null,
+            PulsarSessionManager.opaqueBrowserSocketHint("ws://127.0.0.1:9222/devtools/browser/x")
+        )
+        assertEquals(null, PulsarSessionManager.opaqueBrowserSocketHint(opaque, "browser"))
+        assertEquals(null, PulsarSessionManager.opaqueBrowserSocketHint(opaque, "page"))
+        assertEquals(null, PulsarSessionManager.opaqueBrowserSocketHint("http://127.0.0.1:9222"))
+        assertEquals(null, PulsarSessionManager.opaqueBrowserSocketHint(null))
     }
 
     @Test

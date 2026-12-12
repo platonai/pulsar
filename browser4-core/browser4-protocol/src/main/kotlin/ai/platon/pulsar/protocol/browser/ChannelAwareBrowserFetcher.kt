@@ -7,10 +7,11 @@ import ai.platon.pulsar.common.config.ImmutableConfig
 import ai.platon.pulsar.persist.WebPage
 import ai.platon.pulsar.protocol.browser.emulator.impl.PrivacyManagedBrowserFetcher
 import ai.platon.pulsar.protocol.browser.resolver.BrowserBinaryResolverRegistry
+import ai.platon.pulsar.skeleton.workflow.common.FetchWaitListener
 import ai.platon.pulsar.skeleton.workflow.protocol.Response
 import ai.platon.pulsar.skeleton.workflow.protocol.browser.BrowserEmulator
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import org.slf4j.LoggerFactory
 import java.util.concurrent.ConcurrentHashMap
 
@@ -44,6 +45,15 @@ class ChannelAwareBrowserFetcher(
     /** Channel-scoped component sets, created on first use and closed with this fetcher. */
     private val channelFetchers = ConcurrentHashMap<String, PrivacyManagedBrowserFetcher>()
 
+    /**
+     * Set as soon as [close] starts. A fetch that was already in flight when the
+     * fetcher was closed must fail loudly instead of creating a new channel-scoped
+     * component set: that set would never be closed (the close loop already ran),
+     * leaking a whole browser manager and its tab pool for the process lifetime.
+     */
+    @Volatile
+    private var closed = false
+
     /** Per-channel page gates, sized by the engine's declared [concurrencyLimit]. */
     private val channelGates = ConcurrentHashMap<String, Semaphore>()
 
@@ -52,6 +62,7 @@ class ChannelAwareBrowserFetcher(
         if (channel == null) {
             return super.fetchContentDeferred(page)
         }
+        check(!closed) { "ChannelAwareBrowserFetcher is closed; refusing to fetch ${page.url}" }
         // Contain the engine to the concurrency it declares. The session clamp only reaches the
         // session's own bookkeeping, not the shared task loop that actually runs the fetches, so
         // a batch could still land two pages on a single-tab engine (moli: 1) — one of them then
@@ -59,14 +70,51 @@ class ChannelAwareBrowserFetcher(
         // channel and applies to every fetch through this fetcher, batch or not.
         val gate = channelGates.computeIfAbsent(channel) { Semaphore(concurrencyLimit(channel)) }
         val started = System.currentTimeMillis()
-        val response = gate.withPermit {
-            channelFetcher(channel, page).fetchContentDeferred(page)
+        val waitedMillis = acquireSlot(gate, page)
+        try {
+            val response = channelFetcher(channel, page).fetchContentDeferred(page)
+            logger.debug(
+                "Channel fetch finished | channel={} | waited={}ms | elapsed={}ms | {}",
+                channel, waitedMillis, System.currentTimeMillis() - started, page.url
+            )
+            return response
+        } finally {
+            gate.release()
         }
-        logger.debug(
-            "Channel fetch finished | channel={} | elapsed={}ms | {}",
-            channel, System.currentTimeMillis() - started, page.url
-        )
-        return response
+    }
+
+    /**
+     * Acquires an engine slot, reporting progress while the page waits.
+     *
+     * The wait happens after the load pipeline has marked the task as started, so a page
+     * queued behind a single-page engine (moli, 35s per page) would look hung to the swarm
+     * stale-task reaper and be failed with a timeout.  The producer registers a
+     * [FetchWaitListener] on the page before the fetch; this loop keeps refreshing the
+     * task's activity timestamp while the page is queued, and never blocks a thread.
+     *
+     * @return how long the page waited for a slot, 0 when one was free
+     */
+    internal suspend fun acquireSlot(gate: Semaphore, page: WebPage): Long {
+        if (gate.tryAcquire()) {
+            return 0L
+        }
+        val listener = page.getBeanOrNull(FetchWaitListener::class.java) as? FetchWaitListener
+        // Report the contention immediately: the very first heartbeat keeps a page that
+        // already waited `task-stale-timeout-seconds` in a queue from being reaped before
+        // the first periodic beat. (A queued task survives on pipeline progress, but a
+        // task the pipeline has already started does not.)
+        listener?.onWaiting(0L)
+        val waitingSince = System.currentTimeMillis()
+        var lastHeartbeat = 0L
+        while (!gate.tryAcquire()) {
+            val waited = System.currentTimeMillis() - waitingSince
+            if (waited - lastHeartbeat >= WAIT_HEARTBEAT_INTERVAL_MILLIS) {
+                lastHeartbeat = waited
+                listener?.onWaiting(waited)
+            }
+            delay(WAIT_POLL_INTERVAL_MILLIS)
+        }
+        return System.currentTimeMillis() - waitingSince
     }
 
     /**
@@ -107,6 +155,7 @@ class ChannelAwareBrowserFetcher(
      * blank page (moli: one page at a time, issue #664).
      */
     internal fun channelFetcher(channel: String, page: WebPage): PrivacyManagedBrowserFetcher {
+        check(!closed) { "ChannelAwareBrowserFetcher is closed; refusing to create components for channel '$channel'" }
         return channelFetchers.computeIfAbsent(channel) { requested ->
             val channelConf = page.conf.toMutableConfig().apply { set(BROWSER_CHANNEL, requested) }
             logger.info("Creating channel-scoped browser components | channel={}", requested)
@@ -115,6 +164,7 @@ class ChannelAwareBrowserFetcher(
     }
 
     override fun close() {
+        closed = true
         channelFetchers.values.forEach { fetcher ->
             runCatching { fetcher.close() }
                 .onFailure { logger.warn("Failed to close a channel-scoped browser fetcher | {}", it.message) }
@@ -129,5 +179,15 @@ class ChannelAwareBrowserFetcher(
 
         /** No declared ceiling: the gate never blocks. */
         const val UNLIMITED = Int.MAX_VALUE
+
+        /** How often a waiting page checks the gate (kept small for prompt pickup). */
+        const val WAIT_POLL_INTERVAL_MILLIS = 1_000L
+
+        /**
+         * How often a waiting page reports progress.  Must stay well below the
+         * swarm stale-task timeout (120s by default); 30s leaves several
+         * heartbeats inside one window.
+         */
+        const val WAIT_HEARTBEAT_INTERVAL_MILLIS = 30_000L
     }
 }

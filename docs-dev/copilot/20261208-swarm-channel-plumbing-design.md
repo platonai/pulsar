@@ -137,3 +137,34 @@ base 的簿记；而 fetcher 层分派只需要一个 map，且每个 channel �
 6/6 任务 completed，`pageContentBytes` 1.19–1.57 MB、ASIN 全部正确；日志无
 `No driver available`、无 `Null page`、无 `ValueInstantiationException`；每页抓取耗时
 22.7–34.0s（信号量串行化生效，第二页不再与第一页重叠）。
+
+## 8. 回归：`swarm close` 之后再 `swarm create --channel moli` 仍走 Chrome（2026-12-10）
+
+issue #664 评论里的 macOS 复现（首个 swarm 会话用默认 Chrome 抓过页 → `swarm close` →
+`swarm create --channel moli` → 页面仍出现在 Chrome 的调试目标列表）在 Windows 11 +
+moli 1.1.28 上同样复现：会话被正确创建（clamp WARN 为 moli），但整场日志里
+**没有** `Creating channel-scoped browser components | channel=moli`。
+
+**根因不是 channel 贯通，而是任务循环绑定的会话。** `StreamingTaskLoop` 在启动时
+`resolveFetchSession` 一次，把会话交给 `StreamingTaskRunner`；runner 里
+`session.options(url.args)` 决定每一页的 `page.conf`（channel 即来自这里）。监督循环虽然会在
+runner 退出后重新解析会话，但 runner 只有在自身退出时才回到监督循环——**会话被关闭并不会让它退出**，
+于是循环一直用已关闭的 Chrome 会话的配置抓取，`page.conf` 里没有 moli，路由自然落回共享 Chrome 池。
+日志佐证：整场只有一条 `Starting task loop ... #2`，`swarm close` 之后没有任何重启记录。
+
+**修复（`browser4-core/browser4-skeleton`）：**
+
+| 落点 | 改动 |
+|---|---|
+| `StreamingTaskRunner` | 每取一个 URL 前检查 `isFetchSessionStale()`（会话已关闭，或被同上下文里新的、无标签的 swarm 会话取代）；命中则把该 URL **重新入池**并退出，让监督循环重绑——URL 已从池中取出，直接退出会把任务丢掉（会挂死） |
+| `StreamingTaskLoop` | 重绑时优先取 `liveSwarmSession(context)`，其次保留仍活跃的当前会话，最后才 `resolveFetchSession`；原实现 `?: currentSession` 会保留已关闭会话。runner 因会话退役退出时记 INFO（“rebinding”），不再误报 `exited unexpectedly` 并空等 2s |
+| `StreamingTaskLoopFetchSessionTest`（新，6 例） | `liveSwarmSession` 选择（活跃 / 已关闭 / 已绑标签）；runner 的 stale 判定（仍是当前 swarm / 已关闭 / 已被新 swarm 取代） |
+
+**修复后验收（Windows，隔离后端 18999，默认 Chrome 服务端）：**
+
+- 默认 Chrome 会话抓 `https://example.com` → `swarm close` → `swarm create --channel moli`
+  → 抓 `https://example.org`（`--refresh`）：日志出现
+  `Fetch session #3 was closed or replaced; ... requeue ...`、
+  `rebinding the crawl loop`、`Creating channel-scoped browser components | channel=moli`、
+  `Launching non-Chromium browser 'moli'`，页面 26s 完成，`moli.EXE` 进程存在；
+- 未改动的首轮（全新后端直接 `--channel moli`）行为不变。

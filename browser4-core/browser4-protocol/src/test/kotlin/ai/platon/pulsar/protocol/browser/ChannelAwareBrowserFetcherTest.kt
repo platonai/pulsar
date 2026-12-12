@@ -5,14 +5,25 @@ import ai.platon.pulsar.api.BrowserManager
 import ai.platon.pulsar.browser.privacy.PrivacyManager
 import ai.platon.pulsar.common.config.MutableConfig
 import ai.platon.pulsar.persist.WebPage
+import ai.platon.pulsar.persist.model.GoraWebPage
+import ai.platon.pulsar.skeleton.workflow.common.FetchWaitListener
 import ai.platon.pulsar.skeleton.workflow.protocol.browser.BrowserEmulator
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * The single product browser fetcher must honour a session-level `browser.channel`.
@@ -66,6 +77,49 @@ class ChannelAwareBrowserFetcherTest {
         assertEquals(Int.MAX_VALUE, fetcher().concurrencyLimit("no-such-engine"))
     }
 
+    @Test
+    fun `a page queued for an engine slot reports progress and then gets the slot`() = runBlocking {
+        // A single-page engine is busy: the next page has to wait, and the timer that detects
+        // hung tasks is already running (the load pipeline stamped startedTime before the
+        // fetch). Without the heartbeat the reaper would fail that healthy page as a timeout.
+        val gate = Semaphore(1)
+        gate.acquire()
+        val page = realPage("moli")
+        val beats = AtomicInteger()
+        page.putBean(FetchWaitListener { beats.incrementAndGet() })
+
+        val waiter = async(Dispatchers.Default) { fetcher().acquireSlot(gate, page) }
+        withTimeout(5_000) {
+            while (beats.get() == 0) {
+                delay(10)
+            }
+        }
+        gate.release()
+
+        val waited = waiter.await()
+        assertTrue(waited >= 0, "the waiter must acquire the slot once the engine is free")
+        assertTrue(
+            beats.get() >= 1,
+            "a queued page must report progress, otherwise the stale-task reaper fails it"
+        )
+    }
+
+    @Test
+    fun `a closed fetcher refuses to create channel-scoped components`() {
+        // Regression: a fetch already in flight when the fetcher is closed used to
+        // create a channel-scoped component set *after* the close loop had run, so
+        // that browser manager was never closed and leaked for the process lifetime.
+        val fetcher = fetcher()
+        fetcher.close()
+
+        assertFailsWith<IllegalStateException> {
+            fetcher.channelFetcher("moli", page("moli"))
+        }
+        assertFailsWith<IllegalStateException> {
+            runBlocking { fetcher.fetchContentDeferred(page("moli")) }
+        }
+    }
+
     // ---- helpers ------------------------------------------------------------------------
 
     private fun fetcher(serverChannel: String? = null): ChannelAwareBrowserFetcher {
@@ -80,6 +134,14 @@ class ChannelAwareBrowserFetcherTest {
             conf,
             closeCascaded = false,
         )
+    }
+
+    private fun realPage(channel: String?): WebPage {
+        val pageConf = MutableConfig()
+        if (channel != null) {
+            pageConf.set(BROWSER_CHANNEL, channel)
+        }
+        return GoraWebPage.newWebPage("https://example.com/", pageConf.toVolatileConfig())
     }
 
     private fun page(channel: String?): WebPage {

@@ -146,7 +146,7 @@ Valid categories: `generic`, `browser4`, `real-world`, `mock-site`, `all` (defau
 
 ## Available tasks
 
-50 task files covering all browser4-cli commands documented in the SKILL reference plus the 5 built-in Browser4 plugins.
+51 task files covering all browser4-cli commands documented in the SKILL reference plus the 5 built-in Browser4 plugins.
 
 ### Real-World — Generic (`tasks/real-world/generic/`)
 
@@ -168,7 +168,7 @@ evaluate other browser automation agents (Playwright, Puppeteer, Selenium, etc.)
 
 ### Real-World — Browser4 Specific (`tasks/real-world/browser4/`)
 
-21 scenarios (16 feature scenarios plus the 5 plugin scenarios listed below)
+22 scenarios (17 feature scenarios plus the 5 plugin scenarios listed below)
 exercising browser4-unique features (X-SQL, crawl, agent, loop, htmlsnapshot,
 attach, named sessions, auto-diff).
 
@@ -183,6 +183,7 @@ attach, named sessions, auto-diff).
 | `tab-management.md` | Wikipedia, HN | Open, list, switch, and close multiple tabs across different sites |
 | `agent-extraction.md` | Wikipedia | extract with schema, summarize with --selector, agent run/status/result |
 | `agent-status-result-tracking.md` | Wikipedia | Full `agent run` → `status` → `result` → `list` lifecycle, terminal labels, `list --clear` |
+| `agent-answer-pending-question.md` | Any LLM-backed run | `system.askUser` park visible as `pendingQuestion` + `⏸ waiting for you`, `agent answer` delivered, stale `--question-id` refused (409), timeout is not a failure |
 | `crawl-link-discovery.md` | books.toscrape.com | Crawl with link discovery, seed files, format/output options |
 | `loop-monitoring.md` | httpbin.org | Loop in plain-text/shell/subcommand modes, named loops, pause/resume/stop |
 | `attach-remote-debug.md` | Chrome/Edge CDP | Attach to running Chrome/Edge via CDP, capture state |

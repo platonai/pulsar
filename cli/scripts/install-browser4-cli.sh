@@ -310,6 +310,11 @@ get_platform_key() {
     else
       echo "linux-${arch}"
     fi
+  elif [[ "$os" == "win32" ]]; then
+    # Only browser4-cli-win32-x64.exe is published, and that build runs fine
+    # under Windows' x64 emulation on ARM.  Asking for win32-arm64 404s on
+    # every source, so Windows on ARM would never install.
+    echo "win32-x64"
   else
     echo "${os}-${arch}"
   fi
@@ -482,9 +487,24 @@ add_to_shell_rc() {
     return
   fi
 
-  # Pick the best rc file
+  # Pick the rc file of the user's login shell: writing the PATH line into
+  # another shell's rc file (a leftover ~/.zshrc on a bash box, say) leaves the
+  # command permanently out of PATH while the installer reports success.
+  local shell_name=""
+  if [[ -n "${SHELL:-}" ]]; then
+    shell_name=$(basename "$SHELL")
+  fi
+
+  local candidates=()
+  case "$shell_name" in
+    zsh)  candidates=("$HOME/.zshrc") ;;
+    bash) candidates=("$HOME/.bash_profile" "$HOME/.bashrc") ;;
+    *)    candidates=("$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.bash_profile") ;;
+  esac
+  candidates+=("$HOME/.profile")
+
   local rc_file=""
-  for candidate in "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.profile"; do
+  for candidate in "${candidates[@]}"; do
     if [[ -f "$candidate" ]]; then
       rc_file="$candidate"
       break
@@ -492,7 +512,11 @@ add_to_shell_rc() {
   done
 
   if [[ -z "$rc_file" ]]; then
-    rc_file="$HOME/.profile"
+    if [[ "$shell_name" == "zsh" ]]; then
+      rc_file="$HOME/.zshrc"
+    else
+      rc_file="$HOME/.profile"
+    fi
   fi
 
   local path_line="export PATH=\"$dir:\$PATH\""
@@ -617,21 +641,23 @@ create_symlinks() {
 
 # Decide which backend command to run based on `browser4-cli status` output.
 # Echoes "install" when no runtime bundle is installed yet, otherwise
-# "upgrade" (refresh CLI + runtime to the latest version).
+# "upgrade".  Only a status that positively reports an installed bundle means
+# upgrade: an empty status (no CLI yet, or `status` itself failed) must not turn
+# a fresh machine into an `upgrade`.
 pick_backend_action() {
   local status_output="$1"
   if echo "$status_output" | grep -q "Installed bundle: not installed"; then
     echo "install"
-  else
+  elif echo "$status_output" | grep -q "Installed bundle:"; then
     echo "upgrade"
+  else
+    echo "install"
   fi
 }
 
-# After the CLI binary is in place, install the Browser4 backend:
-#   - no backend installed yet  -> browser4-cli install
-#   - backend already present   -> browser4-cli upgrade (to the latest)
-# A --version tag is passed through as --tag so the backend matches the CLI.
-# Non-fatal: a failed backend step leaves a working CLI behind.
+# Non-fatal for the install itself: a failed backend step leaves a working CLI
+# behind, but it must still be visible to scripts, so a failure is returned to
+# the caller (which turns it into a non-zero exit code).
 install_backend() {
   local cli_path="$1"
   local tag="$2"
@@ -665,16 +691,25 @@ install_backend() {
     return 0
   fi
 
-  local backend_output
-  if backend_output=$("$cli_path" "${args[@]}" 2>&1); then
-    ok "Backend ${action} succeeded (${args[*]})."
-    if [[ "$SILENT" != true ]]; then
-      echo "$backend_output"
+  if [[ "$SILENT" == true ]]; then
+    # Buffered, since the caller asked for quiet output.
+    local backend_output
+    if backend_output=$("$cli_path" "${args[@]}" 2>&1); then
+      ok "Backend ${action} succeeded (${args[*]})."
+      return 0
     fi
-  else
     echo "    [!] Backend ${action} failed (${args[*]}). Retry manually with: browser4-cli ${args[*]}" >&2
     echo "$backend_output" >&2
+    return 1
   fi
+
+  # Stream, so a slow runtime download does not look hung.
+  if "$cli_path" "${args[@]}"; then
+    ok "Backend ${action} succeeded (${args[*]})."
+    return 0
+  fi
+  echo "    [!] Backend ${action} failed (${args[*]}). Retry manually with: browser4-cli ${args[*]}" >&2
+  return 1
 }
 
 # ----------------------------------------------
@@ -778,9 +813,16 @@ main() {
   local binary_path="${INSTALL_DIR}/${binary_name}"
 
   # -- Local binary discovery (bundled/sideload) --
+  # An explicit --version must win over a binary sitting next to this script:
+  # preferring the local copy installed whatever stale build happened to be in
+  # the same folder and silently ignored the requested release.
   local use_local_binary=false
   local local_binary_path=""
-  if [[ "$SKIP_LOCAL" != true ]]; then
+  if [[ "$SKIP_LOCAL" == true ]]; then
+    step "Skipping local binary check (--skip-local)"
+  elif [[ -n "$VERSION" ]]; then
+    step "Skipping local binary check (--version was given)"
+  else
     if local_binary_path=$(find_local_binary "$binary_name" 2>/dev/null) && [[ -n "$local_binary_path" ]]; then
       step "Found local binary alongside script: $(basename "$local_binary_path")"
       if test_local_binary "$local_binary_path"; then
@@ -790,8 +832,6 @@ main() {
         warn "Local binary found but --version check failed -- will download instead"
       fi
     fi
-  else
-    step "Skipping local binary check (--skip-local)"
   fi
 
   # Install binary: local copy > already installed > download
@@ -890,7 +930,8 @@ main() {
   # we just installed.  Fresh machines get `browser4-cli install`; machines
   # that already have a backend get `browser4-cli upgrade` to the latest.
   say ""
-  install_backend "$binary_path" "$VERSION"
+  local backend_rc=0
+  install_backend "$binary_path" "$VERSION" || backend_rc=$?
 
   say ""
   echo -e "${color_cyan}Run 'browser4-cli --help' to get started.${color_reset}"
@@ -901,6 +942,9 @@ main() {
     say "To use immediately, run:"
     say "  export PATH=\"$INSTALL_DIR:\$PATH\""
   fi
+
+  # A failed backend step keeps the CLI usable but must not look like success.
+  return "$backend_rc"
 }
 
 main

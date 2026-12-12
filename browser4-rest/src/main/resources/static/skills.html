@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src http: https:; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="description" content="Browser4 技能管理：查看已注册技能、审阅自动生成的技能草稿、安装或卸载技能。" data-i18n-content="sk.page.description">
+<title data-i18n="sk.page.title">Browser4 · 技能管理</title>
+<script src="./skills.js"></script>
+<link rel="stylesheet" href="./skills.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <div class="logo" aria-hidden="true">B4</div>
+    <h1 data-i18n="sk.page.heading">技能管理</h1>
+  </div>
+  <span id="healthPill" class="pill" role="status" data-i18n="sk.health.checking">检测中…</span>
+  <span class="spacer"></span>
+  <div class="top-actions">
+    <button id="refreshBtn" class="btn small" type="button" data-i18n="sk.refresh">刷新</button>
+    <a class="btn small ghost" href="./config.html"><span data-i18n="sk.system_config">系统配置</span></a>
+    <a class="btn small ghost" href="./agent.html"><span data-i18n="sk.back_to_agent">返回 Agent 控制台</span></a>
+    <button id="langToggle" class="btn small ghost" type="button" data-i18n-title="sk.lang.title">中文 / EN</button>
+  </div>
+</header>
+
+<div id="banner" class="banner hidden" role="alert"></div>
+
+<main class="main">
+  <section class="card" aria-labelledby="summaryTitle">
+    <div class="card-head">
+      <h2 id="summaryTitle" data-i18n="sk.summary.title">概览</h2>
+      <span id="summaryUpdated" class="hint"></span>
+    </div>
+    <div id="summaryChips" class="chips"></div>
+    <div id="pageMessage" class="message" role="status" aria-live="polite"></div>
+  </section>
+
+  <section class="card">
+    <div class="toolbar">
+      <input id="searchInput" class="search" type="search" autocomplete="off" spellcheck="false"
+             placeholder="按名称、ID、标签搜索" data-i18n-placeholder="sk.search.placeholder"
+             aria-label="按名称、ID、标签搜索技能" data-i18n-aria="sk.search.placeholder">
+      <div class="tabs" role="tablist" aria-label="技能分类" data-i18n-aria="sk.tabs.aria">
+        <button id="tabAll" class="tab on" type="button" role="tab" aria-selected="true" data-tab="all" data-i18n="sk.tabs.all">全部</button>
+        <button id="tabRegistered" class="tab" type="button" role="tab" aria-selected="false" data-tab="registered" data-i18n="sk.tabs.registered">已注册</button>
+        <button id="tabDrafts" class="tab" type="button" role="tab" aria-selected="false" data-tab="drafts" data-i18n="sk.tabs.drafts">自动生成</button>
+      </div>
+      <span id="filterCount" class="hint"></span>
+      <span class="spacer"></span>
+      <button id="installOpenBtn" class="btn primary small" type="button" data-i18n="sk.install.open">＋ 安装技能</button>
+    </div>
+  </section>
+
+  <section id="registeredSection" class="card" aria-labelledby="registeredTitle">
+    <div class="card-head">
+      <h2 id="registeredTitle" data-i18n="sk.registered.title">已注册技能</h2>
+      <span id="registeredCount" class="hint"></span>
+    </div>
+    <div id="skillGrid" class="grid"></div>
+    <div id="skillEmpty" class="empty hidden" data-i18n="sk.registered.empty">还没有注册任何技能。</div>
+  </section>
+
+  <section id="draftsSection" class="card" aria-labelledby="draftsTitle">
+    <div class="card-head">
+      <h2 id="draftsTitle" data-i18n="sk.drafts.title">自动生成的技能草稿</h2>
+      <span id="draftCount" class="hint"></span>
+      <span class="hint" data-i18n="sk.drafts.note">任务成功后由 agent 自动总结生成，确认无误后可以提升为正式技能。</span>
+    </div>
+    <div id="draftGrid" class="grid"></div>
+    <div id="draftEmpty" class="empty hidden" data-i18n="sk.drafts.empty">还没有自动生成的草稿。</div>
+  </section>
+</main>
+
+<footer class="foot">
+  <span data-i18n="sk.footer">已注册技能来自后端技能注册表；草稿保存在应用数据目录的 agent/skills-drafts 下，提升后进入正式技能目录。接口：/api/skills、/api/skills/drafts。</span>
+</footer>
+
+<!-- One dialog for both kinds: a registered skill's SKILL.md or a draft's, plus the
+     actions that apply to that kind (reload/uninstall vs promote). -->
+<dialog id="detailDialog" class="dialog detail" aria-labelledby="detailTitle">
+  <div class="dialog-head">
+    <h2 id="detailTitle">…</h2>
+    <button id="detailClose" class="btn small ghost" type="button" data-i18n="sk.dialog.close">关闭</button>
+  </div>
+  <div id="detailMeta" class="detail-meta"></div>
+  <pre id="detailBody" class="detail-body"></pre>
+  <div id="detailActions" class="dialog-actions"></div>
+</dialog>
+
+<dialog id="installDialog" class="dialog" aria-labelledby="installTitle">
+  <div class="dialog-head">
+    <h2 id="installTitle" data-i18n="sk.install.title">安装技能</h2>
+    <button id="installClose" class="btn small ghost" type="button" data-i18n="sk.dialog.close">关闭</button>
+  </div>
+  <p class="hint" data-i18n="sk.install.note">从后端可访问的目录安装，或上传一个包含 SKILL.md 的 zip 包。二选一即可。</p>
+  <label class="field">
+    <span data-i18n="sk.install.path_label">服务器目录路径</span>
+    <input id="installPath" type="text" autocomplete="off" spellcheck="false" placeholder="/path/to/my-skill" data-i18n-placeholder="sk.install.path_placeholder">
+  </label>
+  <label class="field">
+    <span data-i18n="sk.install.file_label">或上传 zip 包</span>
+    <input id="installFile" type="file" accept=".zip,application/zip,application/x-zip-compressed">
+  </label>
+  <label class="check">
+    <input id="installOverwrite" type="checkbox">
+    <span data-i18n="sk.install.overwrite">覆盖同名技能</span>
+  </label>
+  <div id="installMessage" class="message" role="status" aria-live="polite"></div>
+  <div class="dialog-actions">
+    <button id="installCancel" class="btn ghost" type="button" data-i18n="sk.dialog.cancel">取消</button>
+    <button id="installSubmit" class="btn primary" type="button" data-i18n="sk.install.submit">安装</button>
+  </div>
+</dialog>
+
+<dialog id="confirmDialog" class="dialog confirm" aria-labelledby="confirmTitle">
+  <div class="dialog-head">
+    <h2 id="confirmTitle" data-i18n="sk.confirm.title">确认</h2>
+  </div>
+  <p id="confirmBody" class="confirm-body"></p>
+  <div class="dialog-actions">
+    <button id="confirmCancel" class="btn ghost" type="button" data-i18n="sk.dialog.cancel">取消</button>
+    <button id="confirmOk" class="btn danger" type="button" data-i18n="sk.confirm.ok">确认</button>
+  </div>
+</dialog>
+
+<noscript>
+  <div class="noscript" data-i18n="sk.noscript">这个页面需要启用 JavaScript 才能管理技能。</div>
+</noscript>
+</body>
+</html>

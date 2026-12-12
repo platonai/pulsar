@@ -10,9 +10,10 @@ import kotlin.reflect.KClass
 /**
  * The per-agent receiver of the `goal` domain: [GoalState] plus nothing else.
  *
- * Registered exactly like `memory`'s target ([ai.platon.pulsar.agentic.memory.MemoryToolTarget]):
- * one stateless executor in [ai.platon.pulsar.agentic.tools.CustomToolRegistry], one
- * target bound per agent, so two agents in one process never share a plan.
+ * Registered exactly like the `memory` domain contributed by the memory backend
+ * ([ai.platon.pulsar.agentic.memory.AgentMemoryTool]): one stateless executor in
+ * [ai.platon.pulsar.agentic.tools.CustomToolRegistry], one target bound per agent,
+ * so two agents in one process never share a plan.
  */
 class GoalToolTarget(val state: GoalState)
 

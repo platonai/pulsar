@@ -755,8 +755,10 @@ internal fun stripSessionBlockFromHistory(history: AgentHistory?) {
  *
  * [restore] drops rows older than the configured TTL, so a reused session id cannot
  * resurrect a dead session. Once the file crosses [COMPACTION_SIZE_THRESHOLD_BYTES] a
- * restore folds it to one row per session id (the same maintenance idea as the task
- * registry's compaction).
+ * restore folds it to one row per session id — the newest row of every session, whatever
+ * its age (the same maintenance idea as the task registry's compaction). Folding never
+ * ages a session out: the sidebar lists this log as history, and only [restore]'s window
+ * decides what a next task inherits.
  */
 internal class SessionConversationStore(
     val sessionId: String,
@@ -779,7 +781,7 @@ internal class SessionConversationStore(
             if (now - row.updatedAt > ttlMillis) continue
             latest = row
         }
-        compactIfNeeded(now)
+        compactIfNeeded()
         return latest
     }
 
@@ -791,16 +793,20 @@ internal class SessionConversationStore(
     /**
      * Fold the log to one row per session id when it grew too big.
      *
+     * Folding keeps the **newest row of every session**, whatever its age: the log is the
+     * history the console's sidebar lists, and history is not aged out — the TTL only
+     * decides what the *next task* inherits ([restore]). Dropping expired sessions here
+     * made old conversations disappear from the sidebar the moment the file was folded.
+     *
      * Runs inside the persistence's own lock ([JsonlPersistence.rewrite] with a
      * supplier), so a row appended by a peer session is re-read and kept instead of
      * vanishing between the scan and the replacement.
      */
-    private fun compactIfNeeded(now: Long) {
+    private fun compactIfNeeded() {
         if (persistence.sizeInBytes() <= COMPACTION_SIZE_THRESHOLD_BYTES) return
         persistence.rewrite {
             val folded = LinkedHashMap<String, SessionSnapshot>()
             persistence.readAll().forEach { row ->
-                if (now - row.updatedAt > ttlMillis) return@forEach
                 folded[row.sessionId] = row
             }
             folded.values

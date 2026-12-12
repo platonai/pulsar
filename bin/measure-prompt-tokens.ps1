@@ -55,7 +55,7 @@ $Paths = @{
     CodingExecutor = 'browser4-agentic/src/main/kotlin/ai/platon/pulsar/agentic/tools/builtin/CodingToolExecutor.kt'
     B4Executor     = 'browser4-agentic/src/main/kotlin/ai/platon/pulsar/agentic/tools/builtin/B4CliToolExecutor.kt'
     SystemExecutor = 'browser4-agentic/src/main/kotlin/ai/platon/pulsar/agentic/tools/builtin/SystemToolExecutor.kt'
-    MemoryExecutor = 'browser4-agentic/src/main/kotlin/ai/platon/pulsar/agentic/memory/MemoryToolExecutor.kt'
+    MemoryExecutor = 'browser4-plugins/browser4-memory/src/main/kotlin/ai/platon/pulsar/memory/MemoryToolExecutor.kt'
     SkillExecutor  = 'browser4-agentic/src/main/kotlin/ai/platon/pulsar/agentic/skills/tools/SkillToolExecutor.kt'
     Disclosure     = 'browser4-agentic/src/main/kotlin/ai/platon/pulsar/agentic/inference/chat/ToolDisclosure.kt'
     Prompt         = 'browser4-agentic/src/main/kotlin/ai/platon/pulsar/agentic/agents/CliAgentPrompt.kt'
@@ -70,7 +70,7 @@ $Paths = @{
 # shows up as a failing -Check rather than a smaller number nobody notices.
 $CodingTaskCodingMethods = @(
     'shell', 'shellOutput', 'shellStatus',
-    'read', 'readLines', 'readFiles', 'write', 'append', 'replace', 'insertAfter', 'editLines',
+    'read', 'readLines', 'readFiles', 'write', 'replace', 'insertAfter', 'editLines',
     'delete', 'mkdir', 'listDir', 'glob', 'grep', 'stat', 'diff', 'changeSummary',
     'validate', 'verify', 'mvnBuild', 'diagnostics', 'workspaceRoot', 'devTask'
 )
@@ -84,15 +84,17 @@ $BrowsingTaskCodingMethods = @(
 )
 
 # The recorded baseline (characters). -Check compares against these.
-# Measured 2026-12-03 on 4.17.x (b4.batch removed, #661); see the doc for the
+# Measured 2026-12-12 on 4.18.x: `coding.append` folded into `write(mode="append")` (-1 tool),
+# and `coding.shellKill`/`coding.shellWait` added to the full domain only (not to the task sets);
+# system.askUser added, plus the askUser lines in both hygiene blocks. See the doc for the
 # methodology and for what to do when a change here is intentional.
 $Baseline = @{
-    CodingPromptChars           = 5133   # role + hygiene + workspace-boundary block
-    CodingPromptRestrictedChars = 6063   # role + hygiene + permissions block (write preset)
-    CodingTaskToolChars         = 22233  # 38 tools + the two disclosure meta tools
-    BrowsingTaskToolChars       = 16214  # 28 tools + the two disclosure meta tools
-    CodingTaskToolCount         = 38
-    BrowsingTaskToolCount       = 28
+    CodingPromptChars           = 5809   # role + hygiene + workspace-boundary block
+    CodingPromptRestrictedChars = 6739   # role + hygiene + permissions block (write preset)
+    CodingTaskToolChars         = 25786  # 39 tools + the two disclosure meta tools
+    BrowsingTaskToolChars       = 19427  # 29 tools + the two disclosure meta tools
+    CodingTaskToolCount         = 39
+    BrowsingTaskToolCount       = 29
 }
 
 # ---------------------------------------------------------------- helpers
@@ -517,7 +519,7 @@ Write-Host 'Breakdown' -ForegroundColor Cyan
 ) | Format-Table -AutoSize | Out-String -Width 100 | Write-Host
 
 @(
-    [pscustomobject]@{ Domain = 'coding.* (25 whitelisted)'; Chars = $result.CodingTaskSchemaBreakdown.coding }
+    [pscustomobject]@{ Domain = ("coding.* ({0} whitelisted)" -f $CodingTaskCodingMethods.Count); Chars = $result.CodingTaskSchemaBreakdown.coding }
     [pscustomobject]@{ Domain = 'b4.*'; Chars = $result.CodingTaskSchemaBreakdown.b4 }
     [pscustomobject]@{ Domain = 'system.*'; Chars = $result.CodingTaskSchemaBreakdown.system }
     [pscustomobject]@{ Domain = 'memory.*'; Chars = $result.CodingTaskSchemaBreakdown.memory }

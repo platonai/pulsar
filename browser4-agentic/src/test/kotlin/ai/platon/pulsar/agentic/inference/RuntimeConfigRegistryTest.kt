@@ -41,13 +41,63 @@ class RuntimeConfigRegistryTest {
     }
 
     @Test
-    @DisplayName("Key defs carry non-blank descriptions and defaults")
+    @DisplayName("Key defs carry non-blank descriptions, groups and defaults")
     fun testKeyDefsAreWellFormed() {
         RuntimeConfigRegistry.KEY_DEFS.forEach { def ->
             assertTrue(def.key.isNotBlank())
             assertTrue(def.description.isNotBlank())
-            assertTrue(def.defaultValue.toLong() > 0)
+            assertTrue(def.group.isNotBlank(), "key ${def.key} has no group")
+            assertTrue(def.defaultValue.isNotBlank(), "key ${def.key} has no default")
             assertEquals(def.key, def.key.trim())
+        }
+    }
+
+    @Test
+    @DisplayName("Skill summary keys are whitelisted under the skill group")
+    fun testSkillKeysAreWhitelisted() {
+        val skillKeys = listOf(
+            RuntimeConfigRegistry.SkillKeys.ENABLED,
+            RuntimeConfigRegistry.SkillKeys.REGISTER_MODE,
+            RuntimeConfigRegistry.SkillKeys.MIN_ROUNDS,
+            RuntimeConfigRegistry.SkillKeys.MIN_TOOL_CALLS,
+            RuntimeConfigRegistry.SkillKeys.BROWSE_SCORE_GATE,
+            RuntimeConfigRegistry.SkillKeys.BROWSE_MIN_SCORE,
+            RuntimeConfigRegistry.SkillKeys.DEDUP_SIMILARITY,
+            RuntimeConfigRegistry.SkillKeys.COOLDOWN_HOURS,
+        )
+        skillKeys.forEach { key ->
+            assertTrue(RuntimeConfigRegistry.isSupported(key), "$key must be overridable")
+            assertEquals(RuntimeConfigRegistry.Groups.SKILL, RuntimeConfigRegistry.keyDef(key)?.group)
+        }
+    }
+
+    @Test
+    @DisplayName("Skill keys validate booleans, register modes, ratios and non-blank paths")
+    fun testSkillValidators() {
+        assertEquals(
+            "true",
+            RuntimeConfigRegistry.setOverride(RuntimeConfigRegistry.SkillKeys.ENABLED, " TRUE "),
+        )
+        assertEquals(
+            "auto",
+            RuntimeConfigRegistry.setOverride(RuntimeConfigRegistry.SkillKeys.REGISTER_MODE, "Auto"),
+        )
+        assertEquals(
+            "0.9",
+            RuntimeConfigRegistry.setOverride(RuntimeConfigRegistry.SkillKeys.DEDUP_SIMILARITY, "0.9"),
+        )
+        listOf("yes", "1").forEach { raw ->
+            assertFailsWith<IllegalArgumentException> {
+                RuntimeConfigRegistry.setOverride(RuntimeConfigRegistry.SkillKeys.ENABLED, raw)
+            }
+        }
+        assertFailsWith<IllegalArgumentException> {
+            RuntimeConfigRegistry.setOverride(RuntimeConfigRegistry.SkillKeys.REGISTER_MODE, "sometimes")
+        }
+        listOf("-0.1", "1.5", "abc").forEach { raw ->
+            assertFailsWith<IllegalArgumentException> {
+                RuntimeConfigRegistry.setOverride(RuntimeConfigRegistry.SkillKeys.DEDUP_SIMILARITY, raw)
+            }
         }
     }
 

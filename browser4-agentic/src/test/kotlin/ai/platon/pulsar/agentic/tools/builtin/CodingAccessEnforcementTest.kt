@@ -267,6 +267,8 @@ class CodingAccessEnforcementTest {
     fun testPermissionsReport(@TempDir root: Path) {
         val plain = valueOf(call(target(root, AccessPreset.READ), "permissions"))
         assertTrue(plain.contains("Access preset: read"), plain)
+        // Live background sessions are processes this run still owns; the report must never hide them.
+        assertTrue(plain.contains("Shell sessions: none"), plain)
         assertTrue(plain.contains("project build (mvn/verify): NO"), plain)
         assertTrue(plain.contains("shell + arbitrary code    : NO"), plain)
         assertTrue(plain.contains(".browser4"), "the report must list the protections: $plain")

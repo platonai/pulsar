@@ -19,16 +19,25 @@ import java.nio.file.Path
  *
  * ## Why the TTL filter lives here
  *
- * Rows are retained beyond the session TTL so a restart can still restore within it;
- * a sidebar must not therefore list a session whose context has already expired.
- * [DEFAULT_TTL_MINUTES] mirrors the runner's default
- * (`browser4.agent.session.contextTtlMinutes`), and [list] accepts an override so the
- * REST layer can pass the configured value.
+ * The runner's TTL decides what a *next task* inherits from a session, and rows are
+ * retained beyond it so a restart can still restore within the window. Operator surfaces
+ * are a different question: the console's sidebar is a **history browser**, so it passes
+ * [NO_TTL] and lists every session the log still holds, however old. [DEFAULT_TTL_MINUTES]
+ * remains the default for callers that want the runner's window
+ * (`browser4.agent.session.contextTtlMinutes`).
  */
 object AgentSessionIndex {
 
     /** Mirrors the runner's `browser4.agent.session.contextTtlMinutes` default. */
     const val DEFAULT_TTL_MINUTES = 720L
+
+    /**
+     * "No age filter": [list] keeps every session in the log.
+     *
+     * Non-positive values already mean "no filter" inside [list]; this name exists so a
+     * caller that wants the full history states that intent instead of passing a bare `0`.
+     */
+    const val NO_TTL = 0L
 
     /**
      * Upper bound on the turns one response carries.

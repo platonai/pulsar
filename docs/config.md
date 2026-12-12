@@ -15,6 +15,26 @@ Properties can be set in two ways (in order of precedence):
 
 Property names use dots (e.g. `openrouter.api.key`). For environment variables, uppercase and replace dots with underscores: `OPENROUTER_API_KEY`.
 
+```bash
+# Linux / macOS — current shell
+export DEEPSEEK_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx
+
+# Windows PowerShell — current session
+$env:DEEPSEEK_API_KEY = "sk-xxxxxxxxxxxxxxxxxxxxxxxx"
+
+# Windows PowerShell — persist for newly started processes (restart the backend afterwards)
+setx DEEPSEEK_API_KEY "sk-xxxxxxxxxxxxxxxxxxxxxxxx"
+```
+
+Inside a `.properties` file always write the dotted form (`deepseek.api.key=sk-...`). An
+environment-style line (`DEEPSEEK_API_KEY=sk-...`) is accepted too — the backend rewrites it
+to the dotted name at startup — but that rewrite is a compatibility path, not a shell: use the
+dotted form in files.
+
+There is no `browser4-cli config set` key for provider credentials: the `config` command covers
+CLI defaults (`server`, `timeout`, `proxy`, `session`) and the two agent token limits only.
+Set a key through the environment or the properties file.
+
 The backend reads these files at startup, so **restart the backend** after editing
 `~/.browser4/config/conf-enabled/application-private.properties`:
 `browser4-cli stop`, then any command (e.g. `browser4-cli open <url>`) starts it again with
@@ -24,7 +44,14 @@ the new configuration.
 `browser4-cli doctor --fix` writes a **commented template** there — every provider commented
 out, so it changes nothing until you uncomment one block and add a real key. The template
 ships inside the runtime; the `--fix` step only materializes and enables it, and it never
-overwrites a file you already edited.
+overwrites a file you already edited. When the file already exists (for example a half-filled
+copy from an earlier setup), `--fix` leaves it untouched — edit that file, or move it aside
+and re-run `doctor --fix` for a fresh template.
+
+> 🔐 Treat a provider key as a credential: never paste it into a chat, an issue, a commit or a
+> shared terminal transcript. `doctor` prints key **names** (`Selected key: DEEPSEEK_API_KEY`),
+> never values, and the backend log line reports the key variable the same way — but shell
+> history, a saved command or a pasted log can still leak the value itself.
 
 ## Which provider is used?
 
@@ -110,8 +137,9 @@ When nothing is configured yet, the same line names the file to create and how:
 ```
 
 `Selected key` + `Active model` are the authoritative answer to "where do my requests go?".
-The backend log line `Using LLM provider | provider=… model=… baseUrl=… apiKey=…` carries the
-same information (see `browser4-cli doctor --verbose`).
+The backend log line `Using LLM provider | provider=… model=… baseUrl=… apiKey=<key name>`
+carries the same information (see `browser4-cli doctor --verbose`). It reports the name of the
+winning key variable (e.g. `apiKey=DEEPSEEK_API_KEY`), never the secret value.
 
 ## Providers
 
@@ -888,6 +916,22 @@ browser.channel.ego-lite.post-launch.webrtc.policy=disable_non_proxied_udp
   BROWSER4_SERVER_OPTS="-Dbrowser4.agent.access=read-build" browser4-cli open
   ```
 
+* **`browser4.agent.shell.background.*`** *(JVM system properties; defaults: 3600 / 8 / 8388608 / 60 / 64)*
+  Bounds for `coding.shell` background sessions (`background=true`, or `browser4-cli code shell
+  --background`). A background call returns a session handle immediately instead of blocking, so
+  these decide how long such a process may live and how many of them the executor keeps:
+
+  | Property | Default | Meaning |
+  |---|---|---|
+  | `browser4.agent.shell.background.maxSeconds` | `3600` | Ceiling for `timeoutSeconds` when `background=true` (the synchronous ceiling stays 600 s). Reaching it kills the process tree and the session reports `TIMED_OUT`. |
+  | `browser4.agent.shell.background.maxSessions` | `8` | Concurrent RUNNING sessions per shell instance; one more start is refused with an actionable message instead of silently replacing a session. |
+  | `browser4.agent.shell.background.logCapBytes` | `8388608` (8 MiB) | Per-stream spool cap under `<workspace>/.b4scratch/.shells/`. Past it writes stop and `shellOutput` reports `dropped=<n>B`; that output is not recoverable. |
+  | `browser4.agent.shell.background.retainMinutes` | `60` | How long a finished session stays addressable by `shellOutput`/`shellStatus`. |
+  | `browser4.agent.shell.background.maxRetained` | `64` | How many finished sessions are kept; the oldest are evicted with their spool files. |
+
+  Missing, blank, non-numeric or non-positive values keep the default — a typo must not silently
+  remove the cap it was meant to set.
+
 * **`browser4.agent.readPaths`** *(JVM system property; default: the Browser4 data root,
   `~/.browser4`, the CLI workspace owning the data root + the source checkout)*
   Folders the coding tools may **read** although they are outside the task workspace. The built-in
@@ -1185,6 +1229,21 @@ browser.channel.ego-lite.post-launch.webrtc.policy=disable_non_proxied_udp
   BROWSER4_SERVER_OPTS="-Dbrowser4.agent.title.enabled=false" browser4-cli open
   ```
 
+* **`browser4.agent.askUser.enabled`** *(default: `true`)*
+  Let a running task ask the operator a question with
+  `system.askUser(question, options?, allowFreeText?, timeoutSeconds?)` and **block** until it is
+  answered. The CLI (`agent answer`, `/answer` in `-i`), the web console's question card and MCP
+  clients (`command.answer`) all deliver the answer. The status word stays `running`; the question
+  is exposed as `pendingQuestion` (`questionId`, `question`, `options`, `allowFreeText`, `expiresAt`)
+  on `GET /api/commands/{id}/status`, so `agent status` / `agent supervise` can say the run is
+  waiting for a human instead of looking slow. An unanswered question is **not** a task failure:
+  the tool returns `not answered: timeout` / `not answered: task cancelled` as an ordinary tool
+  result. Only one question may be pending per task; a second one is rejected. Set `false` to keep
+  the tool defined but answer `rejected: askUser is disabled`.
+
+* **`browser4.agent.askUser.defaultTimeoutSeconds`** *(default: `300`)*
+  How long an unanswered question waits before the tool returns `not answered: timeout`.
+
 * **`browser4.agent.channelSelection.enabled`** *(default: `true`)*
   Make every browsing agent task choose the browser channel it drives before it drives anything.
   Before the first model round the backend runs `browser4-cli discover` and puts the listing into
@@ -1251,6 +1310,30 @@ existing skill and bump its patch version instead of creating duplicates.
 All are JVM system properties (set with `BROWSER4_SERVER_OPTS` or `-D…` when you
 start the backend). They are **not** read from `application.properties` — the
 entries there are documentation comments only.
+
+Except for `draftsDir`, every key above is also a runtime override: change it at
+`/config.html` (linked from the agent console settings, grouped under **Skills**)
+or through `PUT /api/config/{key}`. The override lives in backend memory, takes
+effect on the next task, and is cleared on restart. `draftsDir` is resolved when
+the backend starts and stays a JVM property only.
+
+The config page also renders a read-only block fed by `GET /api/system/config`,
+grouped into **Service / Browser / Agent / Storage / Runtime**:
+
+- **Service** — listening port, servlet context path, the async request timeout,
+  and whether the opt-in MCP-over-HTTP endpoint is enabled.
+- **Browser** — server-wide display/profile defaults, the stealth injection switch,
+  every channel the resolver registry would accept (built-in and ServiceLoader
+  resolvers included), and the *effective* stealth / humanization provider id.
+- **Agent** — the sandbox backend, workspace isolation mode, and the default access
+  preset. These are JVM system properties, so the page shows the values the running
+  process actually uses.
+- **Storage** — the resolved data directory. `GET /api/doctor/data-paths` lists the
+  per-subsystem locations and which property won the priority chain.
+- **Runtime** — Java version, OS, JVM max heap, CPU count, and the default file encoding.
+
+Those values describe the running process, so they are displayed for diagnostics
+and cannot be overridden from the page.
 
 * **`browser4.agent.skill.summary.enabled`** *(default: `false`)* — master switch.
   `false` (the default) makes every downstream step a no-op, so there is zero
@@ -1577,6 +1660,8 @@ The routing follows the detection order, not the key you added last. Work throug
 6. **Let the tooling create the file.** `browser4-cli doctor --fix` writes a commented
    template to `~/.browser4/config/conf-enabled/application-private.properties` (it never
    overwrites an existing file) and prints the path, so the location never has to be guessed.
+   If the file is already there, edit it in place — `--fix` will not replace a half-filled
+   copy left over from an earlier setup.
 
 ### "✓ LLM is configured" but every LLM command fails
 

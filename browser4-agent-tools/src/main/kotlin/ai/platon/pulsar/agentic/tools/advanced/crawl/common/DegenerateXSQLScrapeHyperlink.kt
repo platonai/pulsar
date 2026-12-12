@@ -1,6 +1,7 @@
 package ai.platon.pulsar.agentic.tools.advanced.crawl.common
 
 import ai.platon.pulsar.agentic.tools.advanced.crawl.ScrapeRequest
+import ai.platon.pulsar.common.ResourceStatus
 import ai.platon.pulsar.common.urls.DegenerateUrl
 import ai.platon.pulsar.common.warnUnexpected
 import ai.platon.pulsar.persist.WebPage
@@ -56,7 +57,11 @@ open class DegenerateXSQLScrapeHyperlink(
             val rs = executeQuery()
             response.resultSet = ResultSetUtils.getTextEntitiesFromResultSet(rs)
         } catch (t: Throwable) {
-            // Log the exception and throw it
+            // The query or the row conversion failed: mark the task failed before
+            // completing it.  `complete()` only records isDone, so without this the
+            // finally block published a successful 200 task with an empty resultSet.
+            response.statusCode = ResourceStatus.SC_EXPECTATION_FAILED
+            response.message = response.message ?: (t.message ?: t.toString())
             warnUnexpected(this, t, "Failed to execute query")
             throw t
         } finally {

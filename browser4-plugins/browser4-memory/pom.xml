@@ -1,0 +1,161 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Licensed to the Apache Software Foundation (ASF) under one or more contributor
+    license agreements. See the NOTICE file distributed with this work for additional
+    information regarding copyright ownership. The ASF licenses this file to
+    you under the Apache License, Version 2.0 (the "License"); you may not use
+    this file except in compliance with the License. You may obtain a copy of the
+    License at http://www.apache.org/licenses/LICENSE-2.0 Unless required by
+    applicable law or agreed to in writing, software distributed under the
+    License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS
+    OF ANY KIND, either express or implied. See the License for the specific
+    language governing permissions and limitations under the License. -->
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>ai.platon.pulsar</groupId>
+        <artifactId>browser4-pdk</artifactId>
+        <version>4.17.7-SNAPSHOT</version>
+        <relativePath>../../browser4-pdk/pom.xml</relativePath>
+    </parent>
+
+    <!-- Locked plugin version; does not follow repo version bumps.
+         Increment only when the plugin code itself changes. -->
+    <version>4.17.7-SNAPSHOT</version>
+
+    <artifactId>browser4-memory</artifactId>
+    <name>Browser4 Memory</name>
+    <description>Generic agent memory: L0 event log, SQLite search index, PEM knowledge fusion, external memory bridge and the memory.* tools</description>
+
+    <properties>
+        <!--
+            Runtime capabilities provided by the host (browser4-agentic), pinned to
+            the repo BOM versions for compilation. In-repo plugins inherit the PDK
+            parent, which does not import browser4-dependencies, so they are spelled
+            out here; keep the three values aligned with browser4-dependencies.
+        -->
+        <sqlite-jdbc.version>3.53.2.1</sqlite-jdbc.version>
+        <mcp-sdk.version>0.15.0</mcp-sdk.version>
+        <ktor.version>3.5.1</ktor.version>
+        <snakeyaml.version>2.5</snakeyaml.version>
+    </properties>
+
+    <dependencies>
+
+        <!-- ================================================================
+             Browser4 Core API (provided by host at runtime)
+             ================================================================ -->
+
+        <dependency>
+            <groupId>ai.platon.pulsar</groupId>
+            <artifactId>browser4-common</artifactId>
+            <scope>provided</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>ai.platon.pulsar</groupId>
+            <artifactId>browser4-skeleton</artifactId>
+            <scope>provided</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>ai.platon.pulsar</groupId>
+            <artifactId>browser4-agentic</artifactId>
+            <scope>provided</scope>
+        </dependency>
+
+        <!-- ================================================================
+             Spring Boot (provided by host at runtime)
+             ================================================================ -->
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-autoconfigure</artifactId>
+            <scope>provided</scope>
+        </dependency>
+
+        <!-- ================================================================
+             Kotlin (provided by host at runtime)
+             ================================================================ -->
+
+        <dependency>
+            <groupId>org.jetbrains.kotlin</groupId>
+            <artifactId>kotlin-stdlib</artifactId>
+            <scope>provided</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>org.jetbrains.kotlinx</groupId>
+            <artifactId>kotlinx-coroutines-core</artifactId>
+            <scope>provided</scope>
+        </dependency>
+
+        <!-- ================================================================
+             Host-provided third-party libraries
+             ================================================================ -->
+
+        <!-- L1 user-preference store (YAML profiles). -->
+        <dependency>
+            <groupId>org.yaml</groupId>
+            <artifactId>snakeyaml</artifactId>
+            <version>${snakeyaml.version}</version>
+            <scope>provided</scope>
+        </dependency>
+
+        <!-- L0 FTS derived index (memory-index.sqlite). -->
+        <dependency>
+            <groupId>org.xerial</groupId>
+            <artifactId>sqlite-jdbc</artifactId>
+            <version>${sqlite-jdbc.version}</version>
+            <scope>provided</scope>
+        </dependency>
+
+        <!-- L2 external memory MCP bridge. -->
+        <dependency>
+            <groupId>io.modelcontextprotocol</groupId>
+            <artifactId>kotlin-sdk-client-jvm</artifactId>
+            <version>${mcp-sdk.version}</version>
+            <scope>provided</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>io.ktor</groupId>
+            <artifactId>ktor-client-cio-jvm</artifactId>
+            <version>${ktor.version}</version>
+            <scope>provided</scope>
+        </dependency>
+
+        <!-- ================================================================
+             Testing
+             ================================================================ -->
+
+        <dependency>
+            <groupId>org.jetbrains.kotlin</groupId>
+            <artifactId>kotlin-test-junit5</artifactId>
+            <scope>test</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>io.mockk</groupId>
+            <artifactId>mockk-jvm</artifactId>
+            <version>1.14.6</version>
+            <scope>test</scope>
+        </dependency>
+
+        <!-- MCP Kotlin SDK instruments its transport with Micrometer; the host
+             provides it at runtime, tests need it on the test classpath. -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-core</artifactId>
+            <scope>test</scope>
+        </dependency>
+
+    </dependencies>
+
+</project>

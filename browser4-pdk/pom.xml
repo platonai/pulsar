@@ -36,7 +36,7 @@
 
     <groupId>ai.platon.pulsar</groupId>
     <artifactId>browser4-pdk</artifactId>
-    <version>4.17.5-SNAPSHOT</version>
+    <version>4.17.7-SNAPSHOT</version>
     <packaging>pom</packaging>
 
     <name>Browser4 Plugin Development Kit</name>
@@ -205,12 +205,12 @@
              resolve the PDK BOM correctly (Maven interpolates ${project.version}
              in the inherited dependencyManagement against the child, not the
              parent, so we cannot use it here). -->
-        <browser4.pdk.bom.version>4.17.5-SNAPSHOT</browser4.pdk.bom.version>
+        <browser4.pdk.bom.version>4.17.7-SNAPSHOT</browser4.pdk.bom.version>
 
         <!-- Language -->
         <javaVersion>17</javaVersion>
         <kotlin.version>2.5.0</kotlin.version>
-        <kotlin.coroutine.version>1.10.2</kotlin.coroutine.version>
+        <kotlin.coroutine.version>1.11.0</kotlin.coroutine.version>
         <maven.compiler.release>${javaVersion}</maven.compiler.release>
         <kotlin.compiler.jvmTarget>${javaVersion}</kotlin.compiler.jvmTarget>
 

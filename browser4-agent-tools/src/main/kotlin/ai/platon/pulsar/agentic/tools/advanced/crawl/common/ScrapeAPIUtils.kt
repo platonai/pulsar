@@ -263,6 +263,38 @@ object ScrapeAPIUtils {
         return allowedScrapeUDFs.any { it in s }
     }
 
+    /**
+     * True when [rows] carries at least one extracted value.
+     *
+     * A query whose selectors match nothing still returns a row — `dom_first_text` of a
+     * missing element is `""`, not a missing row — so a non-empty row set is not proof of
+     * extracted data.  Both backends must report that case as an extraction failure instead
+     * of handing the caller an empty result that looks successful, which is why the rule
+     * lives here rather than in either caller.
+     *
+     * Columns naming a url/uri/base identify the page the row came from rather than extract
+     * anything from it, so they are ignored while the row has a data column to compare
+     * against.  When *every* column is such a page-identifying one — the raw-URL swarm
+     * submission is exactly `select dom_base_uri(dom) as url` — that value is the extraction
+     * itself, and a filled url must succeed instead of being reported as an empty one.
+     */
+    fun hasExtractedData(rows: List<Map<String, Any?>>?): Boolean {
+        val allRows = rows.orEmpty()
+        val hasDataColumn = allRows.any { row -> row.keys.any { !isPageIdentifying(it) } }
+
+        return allRows.any { row ->
+            row.any { (key, value) ->
+                (!hasDataColumn || !isPageIdentifying(key)) && value != null && value.toString().isNotBlank()
+            }
+        }
+    }
+
+    /** True for a column that identifies the page a row came from, e.g. `dom_base_uri(dom) as url`. */
+    private fun isPageIdentifying(column: String): Boolean =
+        column.contains("url", ignoreCase = true) ||
+            column.contains("uri", ignoreCase = true) ||
+            column.contains("base", ignoreCase = true)
+
     @Throws(IllegalArgumentException::class)
     fun checkSql(sql: String): String {
         return try {

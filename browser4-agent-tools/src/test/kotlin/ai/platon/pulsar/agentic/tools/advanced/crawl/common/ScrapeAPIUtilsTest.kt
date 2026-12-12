@@ -187,6 +187,42 @@ class ScrapeAPIUtilsTest {
     }
 
     // -----------------------------------------------------------------
+    // The empty-extraction rule
+    // -----------------------------------------------------------------
+
+    @Test
+    @DisplayName("a row that only carries the page url is data, not an empty extraction")
+    fun aUrlOnlyRowCountsAsData() {
+        // The raw-URL swarm submission is exactly `select dom_base_uri(dom) as url`, so the
+        // identifying column is the whole extraction and a filled url must succeed.
+        assertTrue(ScrapeAPIUtils.hasExtractedData(listOf(mapOf("url" to "https://example.com/p"))))
+        assertTrue(ScrapeAPIUtils.hasExtractedData(listOf(mapOf("uri" to "https://example.com/p"))))
+        assertTrue(ScrapeAPIUtils.hasExtractedData(listOf(mapOf("base_uri" to "https://example.com/p"))))
+    }
+
+    @Test
+    @DisplayName("a url-only row with no url is still an empty extraction")
+    fun aBlankUrlOnlyRowIsNotData() {
+        assertFalse(ScrapeAPIUtils.hasExtractedData(listOf(mapOf("url" to ""))))
+        assertFalse(ScrapeAPIUtils.hasExtractedData(listOf(mapOf("url" to null))))
+        assertFalse(ScrapeAPIUtils.hasExtractedData(emptyList()))
+    }
+
+    @Test
+    @DisplayName("a filled url does not hide data columns that matched nothing")
+    fun aFilledUrlDoesNotHideEmptyDataColumns() {
+        val rows = listOf(mapOf("url" to "https://example.com/p", "title" to ""))
+        assertFalse(ScrapeAPIUtils.hasExtractedData(rows))
+    }
+
+    @Test
+    @DisplayName("one non-empty data column is enough")
+    fun oneNonEmptyDataColumnIsEnough() {
+        val rows = listOf(mapOf("url" to "", "title" to "hello"))
+        assertTrue(ScrapeAPIUtils.hasExtractedData(rows))
+    }
+
+    // -----------------------------------------------------------------
     // Test doubles
     // -----------------------------------------------------------------
 

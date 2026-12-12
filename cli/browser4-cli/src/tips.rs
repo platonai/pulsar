@@ -6,8 +6,12 @@
 //!
 //! Tips are additionally suppressed when `--json` or `--quiet` is active,
 //! and for infrastructure commands (help, version, install, etc.).
+//!
+//! The rotation cursor is persisted in the CLI state dir, so the same command
+//! walks through its tips across separate invocations instead of repeating the
+//! first one.
 
-use std::cell::Cell;
+use std::path::Path;
 
 // ---------------------------------------------------------------------------
 // Tip data
@@ -303,6 +307,9 @@ const TIPS_AGENT: &[Tip] = &[
         text: "Use `agent status` and `agent result` to poll async agent tasks",
     },
     Tip {
+        text: "A running agent can park on you: `agent status <id>` prints one `waiting for you` line for its question (`pendingQuestion`) and pending approvals; answer with `agent answer <id> --question-id <qid> \"<text>\"` (in `agent run -i`, `/answer <text>`) and approve with `/approve <request-id>`",
+    },
+    Tip {
         text: "Use `agent run --wait --wait-timeout <seconds>` to block for a result — long browsing tasks may need more than the 600s default",
     },
     Tip {
@@ -537,11 +544,29 @@ const TIPS_GENERAL: &[Tip] = &[
 ];
 
 // ---------------------------------------------------------------------------
-// Counter for tip rotation (per-process, not persisted)
+// Cursor for tip rotation (persisted in the CLI state dir)
 // ---------------------------------------------------------------------------
 
-thread_local! {
-    static TIP_COUNTER: Cell<usize> = Cell::new(0);
+/// File under the CLI state dir that remembers which tip a command shows next.
+///
+/// The rotation used to live in a thread-local counter, but every CLI run is a
+/// fresh process, so `--show-tip` replayed the first tip of each command forever.
+const TIP_CURSOR_FILE: &str = "tips-cursor";
+
+/// Pick the tip to show out of `len`, advancing the persisted cursor so
+/// consecutive invocations walk the list.
+///
+/// A missing or unparsable cursor restarts at the first tip; a failed write only
+/// costs the rotation, never the command.
+fn next_tip_index(state_dir: &Path, len: usize) -> usize {
+    let path = state_dir.join(TIP_CURSOR_FILE);
+    let cursor = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    let _ = std::fs::create_dir_all(state_dir);
+    let _ = std::fs::write(path, cursor.wrapping_add(1).to_string());
+    (cursor % len as u64) as usize
 }
 
 // ---------------------------------------------------------------------------
@@ -699,12 +724,8 @@ pub fn show_tip(command: &str) {
         return;
     }
 
-    // Rotate through tips using an incrementing counter
-    let index = TIP_COUNTER.with(|counter| {
-        let val = counter.get();
-        counter.set(val.wrapping_add(1));
-        val % tips.len()
-    });
+    // Rotate through the persisted cursor so separate invocations see different tips.
+    let index = next_tip_index(&crate::state::resolve_default_state_dir(), tips.len());
 
     eprintln!("\n💡 Tip: {}", tips[index].text);
 }
@@ -1168,3 +1189,24 @@ mod tests {
         assert!(prose.contains("--token-budget"), "got: {prose}");
     }
 }
+
+#[cfg(test)]
+mod cursor_tests {
+    use super::*;
+
+    #[test]
+    fn cursor_advances_across_invocations() {
+        let dir = tempfile::tempdir().unwrap();
+        let seen: Vec<usize> = (0..7).map(|_| next_tip_index(dir.path(), 3)).collect();
+        assert_eq!(seen, vec![0, 1, 2, 0, 1, 2, 0]);
+    }
+
+    #[test]
+    fn corrupt_cursor_restarts_at_the_first_tip() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(TIP_CURSOR_FILE), "not-a-number").unwrap();
+        assert_eq!(next_tip_index(dir.path(), 4), 0);
+        assert_eq!(next_tip_index(dir.path(), 4), 1);
+    }
+}
+

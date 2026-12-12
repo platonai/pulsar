@@ -60,6 +60,9 @@ class AgentToolManagerChannelSelectionTest {
             mockk<BasicBrowserAgent>(relaxed = true),
         )
         try {
+            // The lease registry is a JVM-wide singleton: another test class may have left a
+            // lease on these resources, which would turn this acquisition into a Busy result.
+            BrowserResourceLeases.resetForTests()
             manager.armChannelSelection("run-lease")
             assertTrue(
                 BrowserResourceLeases.acquire(

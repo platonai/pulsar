@@ -1,12 +1,16 @@
 package ai.platon.pulsar.rest.api.controller
 
 import ai.platon.pulsar.agent.tool.UserCommandExecutor
+import ai.platon.pulsar.agentic.tools.AnswerSource
+import ai.platon.pulsar.agentic.tools.AnswerStatus
 import ai.platon.pulsar.agentic.tools.advanced.agent.AgentTaskEvent
 import ai.platon.pulsar.agentic.tools.advanced.crawl.PageVisitRequest
 import ai.platon.pulsar.common.ResourceStatus
 import ai.platon.pulsar.common.getLogger
 import ai.platon.pulsar.common.urls.URLUtils
 import ai.platon.pulsar.rest.api.entities.CommandEvents
+import ai.platon.pulsar.rest.api.entities.CommandAnswerRequest
+import ai.platon.pulsar.rest.api.entities.CommandAnswerResponse
 import ai.platon.pulsar.rest.api.entities.CommandEventsResponse
 import ai.platon.pulsar.rest.api.entities.CommandGoalChangeResponse
 import ai.platon.pulsar.rest.api.entities.CommandGoalRequest
@@ -28,6 +32,7 @@ import ai.platon.pulsar.skeleton.event.impl.PageEventHandlersFactory
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flow
 import org.springframework.http.MediaType
+import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
 import org.springframework.http.codec.ServerSentEvent
 import org.springframework.web.bind.annotation.*
@@ -546,6 +551,85 @@ class CommandController(
                 inputId = inputId,
             )
         )
+    }
+
+    /**
+     * Answer the question a running agent task is waiting on (`system.askUser`).
+     *
+     * The `questionId` is what stops a late answer from landing on the wrong question: when
+     * supplied it must match the live one, else `409`. `404` means this backend has no
+     * record of the task; `409` also covers a question that expired or was already answered
+     * while the operator was typing (`answered=false` with the reason).
+     *
+     * @param id task id
+     * @param request the answer and, optionally, the question it targets
+     * @return `200` answered; `400` blank text or an answer outside `options`; `404` unknown
+     *   task; `409` no pending question / questionId mismatch
+     */
+    @PostMapping("/{id}/answer")
+    fun postAnswer(
+        @PathVariable id: String,
+        @RequestBody request: CommandAnswerRequest,
+    ): ResponseEntity<CommandAnswerResponse> {
+        val text = request.text.trim()
+        if (text.isEmpty()) {
+            return ResponseEntity.badRequest()
+                .body(CommandAnswerResponse(id, answered = false, questionId = request.questionId, reason = "text must not be blank"))
+        }
+        val status = commandExecutor.getStatus(SessionResolution.firstNamedOrDefault(null), id)
+            ?: return ResponseEntity.notFound().build()
+        val source = when (request.source?.trim()?.lowercase()) {
+            "cli" -> AnswerSource.CLI
+            "mcp" -> AnswerSource.MCP
+            "test" -> AnswerSource.TEST
+            else -> AnswerSource.WEB
+        }
+        val attempt = commandExecutor.answerQuestion(id, request.questionId, text, source)
+            ?: return ResponseEntity.status(HttpStatus.CONFLICT).body(
+                CommandAnswerResponse(
+                    id,
+                    answered = false,
+                    questionId = status.pendingQuestion?.questionId,
+                    reason = "no question channel is live for this task (it finished or expired)",
+                )
+            )
+        return when (attempt.status) {
+            AnswerStatus.ANSWERED -> ResponseEntity.ok(
+                CommandAnswerResponse(
+                    id,
+                    answered = true,
+                    questionId = attempt.question?.questionId ?: request.questionId,
+                    reason = "answered",
+                )
+            )
+
+            AnswerStatus.INVALID_OPTION -> ResponseEntity.badRequest().body(
+                CommandAnswerResponse(
+                    id,
+                    answered = false,
+                    questionId = attempt.question?.questionId,
+                    reason = "answer is not one of the offered options",
+                )
+            )
+
+            AnswerStatus.QUESTION_MISMATCH -> ResponseEntity.status(HttpStatus.CONFLICT).body(
+                CommandAnswerResponse(
+                    id,
+                    answered = false,
+                    questionId = attempt.question?.questionId,
+                    reason = "questionId does not match the pending question",
+                )
+            )
+
+            AnswerStatus.NO_PENDING -> ResponseEntity.status(HttpStatus.CONFLICT).body(
+                CommandAnswerResponse(
+                    id,
+                    answered = false,
+                    questionId = status.pendingQuestion?.questionId,
+                    reason = "no question is pending (it was answered or expired)",
+                )
+            )
+        }
     }
 
     /**

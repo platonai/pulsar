@@ -10,8 +10,10 @@ import ai.platon.pulsar.skeleton.plugin.PluginManifest
  * @param path      absolute path to the JAR on disk
  * @param manifest  parsed [PluginManifest], or null if the JAR does not contain
  *                  a valid `META-INF/browser4-plugin.json`
- * @param loaded    whether any of the plugin's auto-configuration classes are
- *                  currently registered in the Spring application context
+ * @param loaded    whether the plugin contributes something currently active:
+ *                  a Spring auto-configuration bean, a registered tool domain,
+ *                  or an SPI provider discovered through ServiceLoader
+ *                  (browser resolver, interaction humanizer, stealth provider)
  * @param defaultEnabled whether the plugin is in the default-loaded category
  *                       (`manifest.defaultEnabled`, true when manifest is absent)
  * @param enabled   effective activation state after applying [PluginLoadPolicy]

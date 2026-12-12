@@ -1,5 +1,6 @@
 package ai.platon.pulsar.skeleton.workflow.common.options
 
+import ai.platon.browser4.common.B4Constants.BROWSER_CHANNEL
 import ai.platon.pulsar.common.config.VolatileConfig
 import ai.platon.pulsar.skeleton.common.options.LoadOptionDefaults
 import ai.platon.pulsar.skeleton.common.options.LoadOptions
@@ -136,6 +137,45 @@ class TestLoadOptionsCompanion {
         // Default options should be parseable back
         val reparsed = LoadOptions.parse(options.toString(), conf)
         assertEquals(options, reparsed)
+    }
+
+    @Test
+    @DisplayName("parse: -channel is carried into the load config the fetch layer reads")
+    fun testParseChannelOverridesLoadConfig() {
+        // A crawl writes the channel of the URL it discovered into the load args;
+        // the loop parses them into a config the fetch layer routes on. Use a fresh
+        // config: the shared `conf` above must not be mutated by a load.
+        val loadConf = VolatileConfig()
+        val options = LoadOptions.parse("-channel moli", loadConf)
+
+        assertEquals("moli", options.channel)
+        assertEquals("moli", loadConf[BROWSER_CHANNEL])
+    }
+
+    @Test
+    @DisplayName("parse: the crawl path's quoted -channel value is unquoted before routing")
+    fun testParseQuotedChannelFromCrawlArgs() {
+        // CrawlSupport.buildLinkArgs quotes the value so an alias with a space
+        // ("moli browser") survives tokenization. JCommander keeps those quotes, so
+        // an unquoted channel is what the fetch layer must receive — otherwise it
+        // looks up `"moli"` and rejects it as an unknown channel.
+        val loadConf = VolatileConfig()
+        val options = LoadOptions.parse("-channel \"moli\"", loadConf)
+
+        assertEquals("moli", options.channel)
+        assertEquals("moli", loadConf[BROWSER_CHANNEL])
+    }
+
+    @Test
+    @DisplayName("parse: a load without -channel leaves the config channel untouched")
+    fun testParseWithoutChannelKeepsConfigChannel() {
+        val loadConf = VolatileConfig()
+        loadConf.set(BROWSER_CHANNEL, "chrome")
+
+        val options = LoadOptions.parse("-refresh", loadConf)
+
+        assertEquals("", options.channel)
+        assertEquals("chrome", loadConf[BROWSER_CHANNEL])
     }
 
     // ---------------------------------------------------------------------------

@@ -1,0 +1,14 @@
+# Browser4 winget package manifest — version layer
+#
+# Structure follows Microsoft winget-pkgs repository convention:
+#   manifests/<publisher-initial>/<package>/<version>/<package>.yaml
+#
+# The three required files (version, installer, defaultLocale) are what
+# `winget validate --manifest <dir>` expects for a multi-file manifest.
+# Locale files beyond defaultLocale (zh-CN here) are optional.
+
+PackageIdentifier: PlatonAI.Browser4
+PackageVersion: 4.17.6
+DefaultLocale: en-US
+ManifestType: version
+ManifestVersion: 1.5.0

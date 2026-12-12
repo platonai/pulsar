@@ -214,15 +214,22 @@ class AgentSessionsService(
  * [AgentSessionsService] must be unit-testable without touching the real data directory, and
  * the index itself reads a process-wide JSONL file — so the indirection is the seam a test
  * replaces with a stub. Production behaviour is exactly [AgentSessionIndex].
+ *
+ * The age filter is deliberately off ([AgentSessionIndex.NO_TTL]): the sidebar is a history
+ * browser and lists every session the log still holds. A session older than the runner's
+ * context TTL stays openable here; the TTL only governs what a *new* task of that session
+ * inherits.
  */
 @Service
 class AgentSessionIndexProvider {
 
     /** Every remembered session, newest activity first. */
-    fun list(): List<AgentSessionContext> = AgentSessionIndex.list()
+    fun list(): List<AgentSessionContext> =
+        AgentSessionIndex.list(ttlMinutes = AgentSessionIndex.NO_TTL)
 
-    /** One session's remembered conversation, or `null` when it is unknown or expired. */
-    fun of(sessionId: String): AgentSessionContext? = AgentSessionIndex.of(sessionId)
+    /** One session's remembered conversation, or `null` when the log does not hold it. */
+    fun of(sessionId: String): AgentSessionContext? =
+        AgentSessionIndex.of(sessionId, ttlMinutes = AgentSessionIndex.NO_TTL)
 }
 
 /**

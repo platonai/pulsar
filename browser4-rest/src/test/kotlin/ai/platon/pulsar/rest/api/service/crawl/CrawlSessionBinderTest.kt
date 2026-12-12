@@ -1,9 +1,15 @@
 package ai.platon.pulsar.rest.api.service.crawl
 
+import ai.platon.browser4.common.B4Constants.BROWSER_CHANNEL
 import ai.platon.browser4.common.B4Constants.DEFAULT_SESSION_ID
+import ai.platon.pulsar.agentic.AgenticSession
+import ai.platon.pulsar.common.config.VolatileConfig
+import ai.platon.pulsar.rest.session.ManagedSession
 import ai.platon.pulsar.rest.session.PulsarSessionManager
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Tag
@@ -75,5 +81,30 @@ class CrawlSessionBinderTest {
         val binding = binder.bind("task-1", CrawlRequest(url = "https://example.com", sessionId = DEFAULT_SESSION_ID))
 
         assertNull(binding, "an unresolvable browser must degrade to the pool, not throw")
+    }
+
+    @Test
+    @DisplayName("a session that names a channel fails the crawl instead of switching engines")
+    fun namedChannelSessionDoesNotFallBackToThePool() {
+        // The shared pool is built from the server's own channel, so falling back from a
+        // moli session would fetch with Chrome — the exact silent engine switch the
+        // channel exists to prevent. The seed must fail with the real reason instead.
+        val agenticSession = Mockito.mock(AgenticSession::class.java)
+        val conf = VolatileConfig(false)
+        conf.set(BROWSER_CHANNEL, "moli")
+        Mockito.`when`(agenticSession.sessionConfig).thenReturn(conf)
+        Mockito.`when`(agenticSession.getOrCreateBoundDriver())
+            .thenThrow(IllegalStateException("Failed to start moli process. alive: false"))
+        Mockito.`when`(sessionManager.getOrCreateSession(any(), anyOrNull()))
+            .thenReturn(ManagedSession("default", agenticSession, null))
+
+        val failure = assertThrows(CrawlBrowserBindingException::class.java) {
+            binder.bind("task-1", CrawlRequest(url = "https://example.com", sessionId = DEFAULT_SESSION_ID))
+        }
+
+        assertTrue(
+            failure.message!!.contains("moli") && failure.message!!.contains(DEFAULT_SESSION_ID),
+            "the failure must name the channel and session it could not resolve: ${failure.message}"
+        )
     }
 }

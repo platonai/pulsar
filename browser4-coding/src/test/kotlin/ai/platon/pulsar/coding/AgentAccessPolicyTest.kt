@@ -72,6 +72,9 @@ class AgentAccessPolicyTest {
         assertTrue(p.allowsTool("coding", "mvnBuild"))
         assertFalse(p.allowsTool("coding", "shell"))
         assertFalse(p.allowsTool("coding", "shellSetEnv"))
+        // Background session control is EXEC too: without `shell` there is no session to kill or wait on.
+        assertFalse(p.allowsTool("coding", "shellKill"))
+        assertFalse(p.allowsTool("coding", "shellWait"))
         assertFalse(p.allowsTool("coding", "runCode"))
         assertTrue(p.allowsFileMutation())
         assertFalse(p.allowsExec())
@@ -88,6 +91,8 @@ class AgentAccessPolicyTest {
         assertFalse(p.allowsTool("coding", "write"))
         assertFalse(p.allowsTool("coding", "delete"))
         assertFalse(p.allowsTool("coding", "shell"))
+        assertFalse(p.allowsTool("coding", "shellKill"))
+        assertFalse(p.allowsTool("coding", "shellWait"))
         assertFalse(p.allowsFileMutation())
         assertFalse(p.allowsExec())
     }
@@ -124,6 +129,8 @@ class AgentAccessPolicyTest {
         assertEquals(ToolGate.BUILD, p.gateOf("mvnBuild"))
         assertEquals(ToolGate.MUTATE, p.gateOf("write"))
         assertEquals(ToolGate.EXEC, p.gateOf("shell"))
+        assertEquals(ToolGate.EXEC, p.gateOf("shellKill"))
+        assertEquals(ToolGate.EXEC, p.gateOf("shellWait"))
         assertNull(p.gateOf("readMeNot"))
     }
 

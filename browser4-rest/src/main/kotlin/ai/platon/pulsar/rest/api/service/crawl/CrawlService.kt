@@ -1121,7 +1121,9 @@ class CrawlService(
      * on the rest — this binding exists to prevent.
      *
      * @return the binding, or null when no browser could be bound; the rounds then keep
-     *   the historical pool-driven fetch rather than failing the task
+     *   the historical pool-driven fetch rather than failing the task. A session that
+     *   names its own browser channel is the exception: falling back would switch the
+     *   engine, so [CrawlSessionBinder] fails that seed with the real reason instead
      */
     private fun ensureCrawlSession(task: CrawlTaskContext): CrawlSessionBinding? {
         task.crawlSession?.let { return it }

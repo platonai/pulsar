@@ -164,7 +164,8 @@
 | 需要用户登录态（后台、邮箱、订单） | 优先专用 CDP 浏览器或命名会话；登录只在日常浏览器时 → `attach --extension` | 先找登录已存在的位置，避免从零触发登录墙 |
 | 已有 Browser4 会话登录过该站点 | `-s <name> goto <url>`（先 `reuse`） | Profile 持久；用 `goto` 而不是 `close` + `open` |
 | 已知调试端口 / Electron / 云浏览器 / SSH 隧道 | `attach --cdp <端口或 URL>` | 明确端点最不容易绑错浏览器 |
-| 批量、非交互、高吞吐 | `reuse` + `swarm create` → `swarm query` | SWARM 自管浏览器池，不需要通道 |
+| 批量、非交互、高吞吐 | `reuse` + `swarm create` → `swarm query`；轻量采集可指定 `--channel lightpanda\|moli` | SWARM 自管浏览器池；lightpanda / moli 是轻量采集内核，用低资源换吞吐、降低单页成本 |
+| 规模化 `crawl` / 种子列表批量抓取 | `--channel lightpanda\|moli`（或后端 `-Dbrowser.channel=<name>`） | 无 Chromium/V8 包袱、单二进制、快启动，同等机器跑更多页面；moli 单进程一页需多进程横向扩展，lightpanda 未声明并发上限 |
 | 首次登录 / 验证码 / 需要人操作 | `open --headed`（配 `-s <name>` 保住 Profile），随后 `state save` | 唯一需要用户在场时开窗的场景 |
 | 被反爬拦截（CAPTCHA / challenge / 空 body） | `close` → 同 `-s` 下 `open --headed`，**只重试一次**并告知用户 | 再失败说明是 IP/指纹层面：转 attach、提高 `--interact-level` 或换受管内核 |
 | 强反检测 / 指纹浏览器 | `attach --cdp` 到该浏览器（可配 `browser.stealth.enabled=false`），或 `open --channel ego-lite\|cloakbrowser` | 反检测由对方负责，避免叠加 Browser4 的 stealth 层 |

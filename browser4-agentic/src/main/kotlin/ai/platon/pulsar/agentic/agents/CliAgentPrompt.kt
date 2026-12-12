@@ -189,6 +189,11 @@ internal object CliAgentPrompt {
         - When you need to remember something across steps, write it with
           memory_note (the note stays visible and survives compression).
           memory_read() with no arguments shows this task's events.
+        - When only the operator can supply something that changes what you do next
+          (a missing choice, a credential's destination, which of several matches),
+          call system.askUser(question, options?, allowFreeText?, timeoutSeconds?) and
+          wait for the answer instead of guessing. One question at a time; a
+          `not answered: …` result is information to report, not a task failure.
         - When the task is finished, call system.taskComplete(
           summary=..., keyFindings=[...], filesChanged=[...], deletedFiles=[...],
           problems=[...], nextSuggestions=[...]).
@@ -264,6 +269,11 @@ internal object CliAgentPrompt {
         - When you need to remember something across steps, write it with
           memory_note (the note stays visible and survives compression).
           When past tasks might be relevant, search them with memory_search.
+        - When only the operator can supply something that changes what you do next
+          (a missing choice, which of several matches, a delivery preference), call
+          system.askUser(question, options?, allowFreeText?, timeoutSeconds?) and wait
+          for the answer instead of guessing. One question at a time; a
+          `not answered: …` result is information to report, not a task failure.
         - When the task is finished, run coding.changeSummary — it lists exactly the
           files this run wrote — then call system.taskComplete(
           summary=..., keyFindings=[...], filesChanged=[...], deletedFiles=[...],

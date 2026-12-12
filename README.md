@@ -24,10 +24,8 @@ English | [简体中文](README.zh.md) | [中国镜像](https://gitee.com/platon
     - [✨ Key Capabilities](#-key-capabilities)
   - [Quick Start](#quick-start)
   - [🖥️ Two Ways to Interact](#️-two-ways-to-interact)
-    - [Option 1: Web Agent Console (`agent.html`)](#option-1-web-agent-console-agenthtml)
+    - [Option 1: Web UI](#option-1-web-ui)
     - [Option 2: Interactive Terminal Session (`agent run -i`)](#option-2-interactive-terminal-session-agent-run--i)
-    - [Shared: the session ID](#shared-the-session-id)
-  - [DeepSeek Harness integration](#deepseek-harness-integration)
   - [🧭 Tool Selection Guide](#-tool-selection-guide)
     - [How to Interact with a Page](#how-to-interact-with-a-page)
     - [How to Extract Data](#how-to-extract-data)
@@ -36,7 +34,6 @@ English | [简体中文](README.zh.md) | [中国镜像](https://gitee.com/platon
   - [📦 Installation](#-installation)
   - [💡 CLI Guide for Humans](#-cli-guide-for-humans)
     - [Quick start](#quick-start-1)
-    - [Mental model](#mental-model)
     - [Global options](#global-options)
     - [Key concepts before the command list](#key-concepts-before-the-command-list)
     - [Command cheat sheet](#command-cheat-sheet)
@@ -48,25 +45,33 @@ English | [简体中文](README.zh.md) | [中国镜像](https://gitee.com/platon
   - [🧩 Programming-Agent Kernel (browser4-coding)](#-programming-agent-kernel-browser4-coding)
   - [🧪 Test Fixture Server (MockSite)](#-test-fixture-server-mocksite)
   - [🤝 Support & Community](#-support--community)
+    - [Contact Us](#contact-us)
   - [📜 Documentation](#-documentation)
-  - [🔧 Proxy Configuration](#-proxy-configuration---unblock-website-access)
+  - [🔧 Proxy Configuration - Unblock Website Access](#-proxy-configuration---unblock-website-access)
   - [License](#license)
-  - [Links](#links)
 <!-- /TOC -->
 
 ## 🌟 Introduction
 
-💖 **Browser4 — an AI-native browser engine for autonomous agents, intelligent extraction, and large-scale web automation.** 💖
+💖 **Browser4 — One Agent. All Browsers. Intelligent Extraction at Scale.** 💖
+
+> **One agent that drives every browser.** Same Rust CLI, same MCP tools, same skill — Browser4 covers every browser it knows how to reach:
+
+- **Managed launch** — Chrome, Brave, ego-lite, CloakBrowser, Lightpanda, Moli, Obscura
+- **CDP attach** — Chrome and Edge (stable, beta, dev, canary), Brave (stable, beta), ego-lite, Electron, cloud browsers, or any already-running Chromium endpoint
+- **Extension relay** — Chrome and Edge (stable, beta, dev, canary)
+
+Write the workflow once; the browser is a flag, not a rewrite.
 
 ### ✨ Key Capabilities
 
-* 🤖 **Agent Browser** — AI agents and humans drive real browsers via a Rust CLI, MCP, and an agentic backend: navigate, click, fill, snapshot, crawl, and loop.
+* 🤖 **Agent Browser — one agent, all browsers** — AI agents and humans drive real browsers through one CLI, one MCP surface, and one agentic backend: navigate, click, fill, snapshot, crawl, and loop. Every browser above — launched by Browser4 or attached to — exposes the same tool set.
 * 🧬 **Zero-Token Extraction** — X-SQL + CSS selectors for deterministic extraction from live pages or stored HTML snapshots; WebMiner ML clustering turns HTML corpora into spreadsheet and report views with no LLM tokens.
 * 🧠 **Hybrid Intelligence** — Combine LLM extraction, ML clustering, X-SQL, and a progressive experience store that reuses learned selectors and blockers.
 * ⚡ **High-Performance Runtime** — Coroutine-safe, CDP-native engine designed for 100k–200k complex page visits per machine per day via swarm/crawl scale-out.
 * 📦 **Enterprise-Scale Automation** — Swarm crawling, batch/loop jobs, stateful sessions, plugins, runtime skills, browser extension, and an opt-in MCP-over-HTTP endpoint.
-* 🛠️ **Programming-Agent Kernel** — 50+ `coding.*` tools (sandboxed shell/fs, scaffolding, validation, self-development) for agents building Browser4 artifacts — or Browser4 itself.
-* 🖥️ **Web Agent Console** — A zero-setup web UI (`agent.html`) shipped with the backend for running tasks, watching every step live, steering mid-execution, and reading formatted results — no terminal needed.
+* 🛠️ **Programming-Agent Kernel** — Coding tools (sandboxed shell/fs, scaffolding, validation, self-development) for agents building Browser4 artifacts — or Browser4 itself.
+* 🖥️ **Web Agent Console** — A zero-setup web UI shipped with the backend for running tasks, watching every step live, steering mid-execution, and reading formatted results.
 
 ## Quick Start
 
@@ -91,13 +96,13 @@ your code.
 
 Both modes share the same engine and session store — mix them freely.
 
-### Option 1: Web Agent Console (`agent.html`)
+### Option 1: Web UI
 
-A zero-setup static page served by the backend at `http://127.0.0.1:18182/`. Sessions sidebar, task composer (Ctrl+Enter), live intent/tool trace via SSE, and formatted result cards — all in one browser tab.
+A zero-setup web UI served by the backend at `http://127.0.0.1:18182/`. Sessions sidebar, task composer, live intent/tool trace, and formatted result cards.
 
 ```bash
 browser4-cli status                        # confirm backend is running
-start "" "http://127.0.0.1:18182/"         # open in browser (Windows)
+start "http://127.0.0.1:18182/"         # open in browser (Windows)
 ```
 
 ### Option 2: Interactive Terminal Session (`agent run -i`)
@@ -108,22 +113,7 @@ browser4-cli agent run -i                  # start interactive session
 # ▸ /status /stats /tasks /result /quit    # most useful commands
 ```
 
-Resume later with `agent run -i --continue`.
-
-### Shared: the session ID
-
-Each session has a unique id. The terminal banner prints the web console URL with the id baked in — open it to jump straight into the same session in the browser (context, task list, and live trace all sync automatically). Multiple tabs on the same id see identical real-time updates via SSE.
-
 ---
-
-## DeepSeek Harness integration
-
-https://github.com/platonai/dsh-browser4
-
-```
-dsh plugin --profile web add dsh-browser4                  # npm registry
-dsh plugin --profile web add github:platonai/dsh-browser4  # GitHub
-```
 
 ## 🧭 Tool Selection Guide
 
@@ -266,13 +256,6 @@ browser4-cli screenshot --full-page --filename page.jpg
 browser4-cli pdf --filename page.pdf
 ```
 
-### Mental model
-
-1. **Session-oriented**: commands work against the current browser session; use `-s <name>` for isolated named sessions.
-2. **Two page views**: `snapshot` is for interactive work with element refs like `e15`; `htmlsnapshot` is for DOM/X-SQL extraction with CSS selectors.
-3. **Interactive vs static extraction**: use `click`, `fill`, `type`, `press`, `wait` when the page must be manipulated first; use `htmlsnapshot query` when you need structured extraction from the DOM.
-4. **Synchronous vs async jobs**: `agent`, `swarm`, `crawl`, and async chat-style commands return task IDs you poll later.
-
 ### Global options
 
 These flags can appear before any command.
@@ -319,7 +302,11 @@ AI-powered commands such as `extract`, `summarize`, `chat`, `agent run`, and X-S
 | Aliyun Qwen | `OPENAI_API_KEY`, `OPENAI_MODEL_NAME`, `OPENAI_BASE_URL` |
 
 ```bash
+# Linux / macOS
 export DEEPSEEK_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx
+
+# Windows PowerShell
+$env:DEEPSEEK_API_KEY = "sk-xxxxxxxxxxxxxxxxxxxxxxxx"
 ```
 
 > Configure **one** provider. When several provider keys are present, the first one in
@@ -327,6 +314,8 @@ export DEEPSEEK_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx
 > `browser4-core/browser4-resources/src/main/resources/config/llm/providers.json`, so a
 > leftover `DEEPSEEK_API_KEY` silently wins over `OPENAI_*`, while `OPENAI_API_KEY` wins
 > over `GROQ_API_KEY`.
+> Any of the 21 bundled providers works; the whole catalog is listed under
+> [Providers](docs/config.md#providers).
 > `browser4-cli doctor` prints the key that won (`Selected key`) and the model the backend
 > will request (`Active model`). See [LLM configuration](docs/config.md#which-provider-is-used).
 
@@ -344,7 +333,7 @@ command, option and platform note. This table is the day-to-day subset.
 | Keyboard & mouse | `keydown`, `keyup`, `mousemove`, `mousedown`, `mouseup`, `mousewheel`, `scroll` |
 | Inspection & extraction | `get`, `eval`, `console`, `cdp`, `screenshot`, `pdf`, `htmlsnapshot`, `generate locator`, `resize`, `dialog accept`, `dialog dismiss` |
 | Tabs & storage | `tab list`, `tab new`, `tab close`, `tab select`, `state save`, `state load`, `cookie`, `localstorage`, `sessionstorage`, `webdb` |
-| AI (needs an LLM key) | `extract`, `summarize`, `chat`, `chat result`, `agent run`, `agent status`, `agent result`, `agent list` |
+| AI (needs an LLM key) | `extract`, `summarize`, `chat`, `chat result`, `agent run`, `agent status`, `agent answer`, `agent result`, `agent list` |
 | Automation at scale | `loop`, `swarm`, `crawl`, `webminer` |
 | Network | `network requests`, `network request`, `network har`, `network route`, `network unroute` |
 | Plugins, tools & skills | `plugin`, `tool list`, `tool call`, `skills`, `skill-*` |
@@ -419,7 +408,13 @@ The runtime bundle is stored separately in a platform-conventional application-d
 
 2. **Configure your LLM API key**
 
-   > Edit [application.properties](application.properties) and add your API key, or set environment variables. See [LLM Configuration](#llm-configuration) for supported providers and variable names.
+   > Set the key in the environment of the process that starts the backend, or write it to the
+   > config file the backend reads. A source checkout can use the project-root
+   > [application.properties](application.properties); an installed CLI should use
+   > `~/.browser4/config/conf-enabled/application-private.properties` — `browser4-cli doctor --fix`
+   > creates a commented template there. The backend reads configuration once at startup, so
+   > restart it after editing a file. See [LLM Configuration](#llm-configuration) for supported
+   > providers and variable names.
 
 3. **Build the project**
    ```shell
@@ -552,7 +547,7 @@ We welcome contributions! See [CONTRIBUTING.md](CONTRIBUTING.md) for details.
 - 💬 WeChat: galaxyeye
 - 🌐 Weibo: [galaxyeye](https://weibo.com/galaxyeye)
 - 📧 Email: galaxyeye@live.cn, ivincent.zhang@gmail.com
-- 🐦 Twitter: galaxyeye8
+- 🐦 X: galaxyeye8
 
 <div style="display: flex;">
   <img src="docs/images/wechat-author.png" width="300" height="365" alt="WeChat QR Code" />
@@ -590,9 +585,3 @@ Note that `browser4-cli --proxy` is a *download* proxy — it does not route pag
 ## License
 
 Apache 2.0 License. See [LICENSE](LICENSE) for details.
-
-## Links
-
-* [omdsh-dev/dsh-data-agent](https://github.com/omdsh-dev/dsh-data-agent) - DSH Data Agent · Analyze data through conversation
-* [ccch1mneyyy/dsh-TUI](https://github.com/ccch1mneyyy/dsh-TUI) - DSH TUI · Text-based User Interface
-

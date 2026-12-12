@@ -64,6 +64,7 @@ Files written (1) · workspace: ~/.browser4/agent/workspace.3b27…
 - The result line repeats the call's index (`↳ #2 browser_click failed after 120ms: …`), so two calls of the same tool are tellable apart. The backend also sends the exact `callId` on both steps (`--ndjson`), so a programmatic follower pairs them without the name heuristic.
 - **The engine's own verdicts are visible**: `⏱ gate rejected: 2 violation(s) — …` when a completion report fails the finish gate, `🔁 repair round 1/3 — compile browser4-browser failed (exit 1)` when a failing `coding.verify` is fed back, and `✔ finish report amended from the mutation trace: +3 file(s)` when the report's file list is completed from the trace. A passing gate stays silent — the completion line already reports success.
 - **A run parked on a permission is labelled, not mistaken for a slow tool**: `⏸ waiting for approval: fs.write /etc/hosts (req-1) — /approve req-1 in `agent run -i`, or POST …` when `coding.requestAccess` queues a request, and `✔ access approved: req-1` / `✖ access denied: req-1 — <reason>` once someone answers.
+- **A run waiting for an answer is labelled the same way**: `❓ waiting for an answer (q-…): <question> [options: …] — /answer <text> (a plain line still steers the task)` when `system.askUser` asks, and `✔ answered (q-…, cli): <text>` / `⌛ question not answered (q-…): <reason>` once it ends. The answer is plain data, not a permission: `/answer` or `agent answer <id> --question-id <qid> "<text>"` resumes the tool, a steer would queue behind the block. `agent status`, `agent supervise`, `--wait` and `--follow` read both channels — the question from the status envelope (`pendingQuestion`), pending approvals from `GET /api/agent/{id}/access` — and print one `⏸ waiting for you: <N question(s)>, <N pending approval(s)>` line with the commands that unblock it (the question text/options follow on the next line); an idle run prints nothing, and a polling wait reprints only when the question or a request id changes.
 - Arguments are shown as `key="value"` for the keys a reader can act on (`selector`, `ref`, `url`, `path`, `file`, `args`, `text`, `query`, `sql`, `command`) — at most three, then `+N` for the rest. A shape with none of those keys falls back to the compact JSON, so nothing is hidden.
 - Prose lines (the model's own text, steering) are marked `⋯` / `↪` and wrap to `COLUMNS` (clamped 40–400, default 100), the continuation indented under the marker instead of running back to column 0. Structured lines (calls and results) deliberately stay one line — they are what people grep and copy.
 - **The purpose of the next step is its own line**: `» Intent: <what> — <why>` is the text the model writes together with a tool call (that text used to be dropped, so the view showed only WHICH tool ran). `/intent off` hides it and also stops the backend asking for it — the line costs tokens, so hiding it must not keep paying for it; `/tools off` hides the tool rows instead. Both switches are live for a running task and remembered for the next ones.
@@ -222,7 +223,7 @@ What the session's own chrome says:
 - **composer 悬浮在右下角**,不再占满底部一整条。宽度 500px,距离边距 24px,可以最小化成一条短栏(只留提交/最小化/工作区三个按钮)。空闲态仍是居中 hero + composer 的布局。
 - **结果面板是纯净容器**,不再有外层卡片/渐变背景。每个证据分区(发现/字段/文件/…)之间只留 1px 分隔线,结论区用 2px 绿色顶边强调。任务运行中顶栏会瘦成一条紧凑条(h1 标题隐藏、logo 缩小、链接收起),把呼吸空间让给结果。
 - **Each task starts on a blank line**, headed `▶ task 5b0c3f2a — Summarize the pricing page` (the task text is collapsed to one line and capped at 60 characters).
-- **The prompt says what the next line will do.** `agent> ` — a new task; `steer> ` — the line steers the running one; `steer[2]> ` — two steering lines are accepted but the agent has not seen them yet; `steer!> ` — an access request is waiting for you (`/approve`). The prompt used to be a fixed `agent> `: whether typing interrupted the run was something you had to remember.
+- **The prompt says what the next line will do.** `agent> ` — a new task; `steer> ` — the line steers the running one; `steer[2]> ` — two steering lines are accepted but the agent has not seen them yet; `steer!> ` — an access request is waiting for you (`/approve`); `answer> ` — the run is blocked in `system.askUser` (`/answer <text>`; a plain line still steers). The prompt used to be a fixed `agent> `: whether typing interrupted the run was something you had to remember.
 - **An access request is announced, not hidden.** While a coding task runs the session polls `GET /api/agent/<task>/access` (throttled, 1.5 s budget, only for tasks that can request) and prints `⚠ access request req-7 · fs.write src/generated — /approve req-7 · /deny req-7` once per request. A task that ends with requests still pending repeats the list with the same hint, and a session that is leaving names the REST call instead — before this only `/access` said anything, and the closing summary was printed for non-TTY sessions only, i.e. never for the person who could approve.
 - **`/status` names the work**: `task 5b0c3f2a · running · 12 step(s) · 1m23s — #7 b4.run(args="goto …") (12s ago)`. The step in flight beats the backend's generic message ("Agent is working"), because that is what "is it moving?" actually needs.
 - **`/tasks` lists the session**: `tasks (3, newest first):` with `agent-task-1  running  18.4s  collect the top 5 products` per row — the ids `/result`, `/resume` and `/rewind` take. `/result <task-id>` reads a named task instead of only the last one.
@@ -365,4 +366,51 @@ The live view is a convenience over a task that keeps running server-side, so th
   - the probe itself failed ambiguously → the older, careful `(the task itself may still be running …)`.
 
   The distinction matters: a task cannot outlive its backend, so "may still be running" sent an operator looking for something that no longer exists after a backend crash. Any HTTP answer counts as alive, including a 503 from a starting Spring context — it still proves a process owns the port.
+
+## The goal and the plan (`/goal`)
+
+Every agent task runs under a **goal**: the instruction it was submitted with. The goal is
+engine state, not part of the message history, so it is re-rendered into **every** model
+request — compaction, repair rounds and hours of elapsed time cannot make the run forget
+what it was asked to do. A task may also record what it intends to do with the `goal.plan`
+tool (a short plan of steps with `done`/`dropped` status), and a completion report that
+leaves a declared step open is rejected instead of accepted as "done".
+
+```bash
+browser4-cli agent run -i            # then, inside the session:
+#   /goal                          the goal, the plan and the steps still owed
+#   /goal --json                   the same facts as one JSON object
+#   /goal --task <id>              another task of this session
+#   /goal <text>                   replace the running task's goal
+```
+
+`/goal` prints the goal text with its revision and origin (`goal r2 · replaced by the
+operator`), the plan's progress (`2/4 done, 1 dropped, 1 pending`), every step with its
+marker (`✔` done, `✖` dropped with the reason that closes it, `▢` pending), the `done when:`
+acceptance items when the run declared them, and a warning when steps are still open. The
+supervision panel carries the same fact as one line (`goal  <text> · plan 2/5`).
+
+Replacing the goal is the **operator's channel only**: no tool and no prompt lets the model
+reach it, which is what makes "the run does not drift" a property of the engine rather than
+a hope about the model. The change is applied at the next round boundary, announced to the
+model as a user turn, and recorded as a `goal.changed` step; the plan survives it (the plan
+is progress, the goal is the target), so the run continues from where it was toward a
+different target. A run cannot move its own goal: no tool and no prompt reaches the channel.
+An unattended `agent run` has nobody typing at it either, so its goal moves only when an
+operator explicitly replaces it over the API (`POST /api/commands/{id}/goal`, `command.goal`);
+an unknown or finished task is refused with `accepted=false` and the reason.
+
+The same target is served without the CLI:
+
+| Surface | Shape |
+|---|---|
+| REST | `GET /api/commands/{id}/goal` → `{taskId, goal, isDone}`; `POST /api/commands/{id}/goal` `{text, reason?}` → `{accepted, message, amendmentId, revision}` |
+| MCP | `command.goal(id)` reads, `command.goal(id, text)` replaces |
+| Status envelope | `goal` on every `command_status` / `agent status` / `agent supervise` |
+
+Configuration (`docs/config.md`): `browser4.agent.goal.mode` (`pinned` default, `off` restores
+the pre-goal-mode engine), `browser4.agent.goal.maxChars` (800), `browser4.agent.goal.maxSteps`
+(12), `browser4.agent.goal.reassertEveryRounds` (6) and `browser4.agent.finish.planCheck`
+(`reject`, `warn` logs only). Design and residual risks:
+`docs-dev/copilot/agent-goal-mode.md`.
 

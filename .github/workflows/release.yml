@@ -410,6 +410,10 @@ jobs:
         shell: bash
         run: |
           node bin/version.mjs release
+          # Fail here, with the offending file named, if the release rewrite
+          # left a -SNAPSHOT version in the reactor: mixing 4.17.6-SNAPSHOT
+          # artifacts with 4.17.6 ones made the v4.17.6 Maven build fail ~4s in.
+          node bin/version.mjs check
 
       - name: Maven Build
         id: maven-build

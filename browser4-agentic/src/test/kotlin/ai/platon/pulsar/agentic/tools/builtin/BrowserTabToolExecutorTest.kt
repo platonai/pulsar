@@ -1768,6 +1768,20 @@ class BrowserTabToolExecutorTest {
     fun ariaSnapshotQuotesAndEscapesSelector() = runBlocking {
         val driver = Mockito.mock(WebDriver::class.java)
         val selector = "div[data-x='a b']"
+        `when`(
+            driver.ariaSnapshot(
+                AriaSnapshotOptions(
+                    interactive = false,
+                    urls = false,
+                    compact = true,
+                    maxDepth = -1,
+                    selector = selector,
+                    viewports = null,
+                    boxes = true,
+                    maxNodes = -1,
+                )
+            )
+        ).thenReturn("- generic [ref=e1]")
         val captured = mutableListOf<String>()
         `when`(driver.evaluateValue(Mockito.anyString())).thenAnswer { invocation ->
             captured += invocation.getArgument<String>(0)
@@ -1906,6 +1920,7 @@ class BrowserTabToolExecutorTest {
     @DisplayName("ariaSnapshot without a selector never probes the page")
     fun ariaSnapshotWithoutSelectorSkipsProbe() = runBlocking {
         val driver = Mockito.mock(WebDriver::class.java)
+        `when`(driver.ariaSnapshot(defaultAriaSnapshotOptions)).thenReturn("- generic [ref=e1]")
 
         val result = executor.callFunctionOn(
             ToolCall("tab", "ariaSnapshot", mutableMapOf<String, Any?>()),
@@ -1915,5 +1930,25 @@ class BrowserTabToolExecutorTest {
         assertTrue(result.success, "unscoped capture must still work: ${result.exception}")
         Mockito.verify(driver, Mockito.never()).evaluateValue(Mockito.anyString())
         Unit
+    }
+
+    @Test
+    @DisplayName("ariaSnapshot reports a browser without an accessibility tree instead of an empty snapshot")
+    fun ariaSnapshotReportsMissingAccessibilityTree() = runBlocking {
+        val driver = Mockito.mock(WebDriver::class.java)
+        // The shape an engine without AX support answers with: the viewport header, no nodes.
+        `when`(driver.ariaSnapshot(defaultAriaSnapshotOptions)).thenReturn(
+            "# Viewport State\n# - processingViewport: 0\n# - viewportHeight: 1080px\n#"
+        )
+
+        val result = executor.callFunctionOn(
+            ToolCall("tab", "ariaSnapshot", mutableMapOf<String, Any?>()),
+            driver
+        )
+
+        assertFalse(result.success, "an empty tree must not look like a successful capture")
+        val message = result.exception?.cause?.message.orEmpty()
+        assertTrue(message.contains("no accessibility tree"), message)
+        assertTrue(message.contains("CSS selector"), "the error must say how to continue: $message")
     }
 }

@@ -101,15 +101,7 @@ internal fun executeCrawlSqlQuery(
             // served from local storage, so this is the query matching
             // nothing rather than a cold cache — report it instead of
             // letting the caller read the empty fields as real data.
-            val nonUrlColumnsHaveContent = rows.any { row ->
-                row.any { (key, value) ->
-                    !key.contains("url", ignoreCase = true)
-                        && !key.contains("uri", ignoreCase = true)
-                        && !key.contains("base", ignoreCase = true)
-                        && value != null && value.toString().isNotBlank()
-                }
-            }
-            if (!nonUrlColumnsHaveContent) {
+            if (!ScrapeAPIUtils.hasExtractedData(rows)) {
                 val msg = "The X-SQL extracted no data: every field is empty for '${pageUrl}'."
                 logger.warn("Crawl X-SQL: {}", msg)
                 return Pair(rows, msg)

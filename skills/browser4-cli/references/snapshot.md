@@ -50,6 +50,13 @@ Use **snapshot** to observe the page and discover interactive element refs — i
 
 The snapshot file path is printed to stderr after capture. Snapshot files can be large — use viewport pagination or `snapshot grep` instead of reading them directly.
 
+> **On lightpanda (verified), `snapshot` fails with `the browser returned no accessibility tree`**
+> and refs are unavailable; use CSS selectors with `htmlsnapshot`, `eval`, `click '#css'`, and
+> `wait '<css>'` instead. Its HTTP status is also always `200`, so gate on page content rather than
+> `statusCode`. **Do not assume moli/obscura behave the same** — they are not E2E verified; read
+> their engine doc ([moli](browser-moli.md), [obscura](browser-obscura.md)) and run
+> `snapshot --stdout` before using refs. Index: [non-standard-browsers.md](non-standard-browsers.md).
+
 ### Node line shape
 
 Every node line has the same shape, so line-based readers and `grep` see a uniform document:
@@ -375,13 +382,13 @@ browser4-cli snapshot -v 0 --json   # clean JSON for scripts/agents
 | `snapshot grep` finds nothing | Pattern doesn't match the accessibility tree (refs/labels, not raw HTML) | Match against element names and labels; use `htmlsnapshot grep` for the captured HTML (an annotated serialization: `vi` boxes and synthetic `<link rel="normalizedURI">` head elements); check exit code (`1` = no matches) |
 | `snapshot --selector` / `snapshot grep --selector` fails | Either the selector is not valid CSS (`article[[`) or it is valid and matches nothing: the backend probe now quotes and escapes the selector, so a bad one fails loudly (`SyntaxError` / `Invalid CSS selector`) instead of being reported as “matched no element” | Read the error: a syntax/`[INVALID_ARGUMENT]` error means fix the selector; `no element matches selector '<sel>'` means the selector is valid but the element is not in this frame yet — re-`snapshot`, check the frame, or verify with `is visible "<sel>"` / `htmlsnapshot get text "<sel>"` |
 | Missing refs in `-i` mode | Strict interactive-only filter | Use `snapshot -v 0` instead |
-| Stale refs after interaction | Refs are single-use handles | Re-snapshot after any interaction — see [SKILL.md §5](../SKILL.md#5-critical-warnings) |
+| Stale refs after interaction | Refs are single-use handles | Re-snapshot after any interaction — see [SKILL.md §2](../SKILL.md#2-key-concepts) |
 
 ## Critical Warnings
 
 > **Note:** Warning: don't cat snapshot files (they can exceed 256KB) — see [SKILL.md §5](../SKILL.md#5-critical-warnings)
 
-> **Note:** Warning: refs are single-use — re-snapshot after any interaction — see [SKILL.md §5](../SKILL.md#5-critical-warnings)
+> **Note:** Warning: refs are single-use — re-snapshot after any interaction — see [SKILL.md §2](../SKILL.md#2-key-concepts)
 
 > **Warning:** `snapshot -i` is a strict interactive-only filter: draggable items (`cursor:grab`)
 > and hover-only targets (e.g. tooltip spans) lose their refs; with `-v` they vanish entirely.

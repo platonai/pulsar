@@ -108,4 +108,41 @@ class CodingToolExecutorConcurrencyTest {
         assertTrue(result.startsWith("✓"), "result: $result")
         assertEquals("plain\n", Files.readString(tempDir.resolve("a.txt")))
     }
+
+    @Test
+    @DisplayName("coding.write(mode=append) appends and honours expectedChecksum")
+    fun writeAppendMode() {
+        writeFile("log.txt", "first\n")
+        val checksum = call("checksum", "path" to "log.txt")
+
+        val appended = call(
+            "write",
+            "path" to "log.txt",
+            "content" to "second\n",
+            "mode" to "append",
+            "expectedChecksum" to checksum,
+        )
+        assertTrue(appended.startsWith("✓"), "result: $appended")
+        assertEquals("first\nsecond\n", Files.readString(tempDir.resolve("log.txt")))
+
+        // A stale checksum must refuse the append just like it refuses an overwrite.
+        writeFile("log.txt", "concurrent edit\n")
+        val stale = call(
+            "write",
+            "path" to "log.txt",
+            "content" to "model append\n",
+            "mode" to "append",
+            "expectedChecksum" to checksum,
+        )
+        assertTrue(stale.startsWith("Error:"), "result: $stale")
+        assertEquals("concurrent edit\n", Files.readString(tempDir.resolve("log.txt")))
+    }
+
+    @Test
+    @DisplayName("coding.write(mode=append) creates a missing file")
+    fun writeAppendCreatesMissingFile() {
+        val result = call("write", "path" to "new/log.txt", "content" to "line\n", "mode" to "append")
+        assertTrue(result.startsWith("✓"), "result: $result")
+        assertEquals("line\n", Files.readString(tempDir.resolve("new/log.txt")))
+    }
 }

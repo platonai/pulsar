@@ -15,7 +15,7 @@ class MemoryRecallService(
     private val maxChars: Int = MemoryConfig.recallMaxChars,
     private val enabled: Boolean = MemoryConfig.autoRecall && MemoryConfig.enabled,
     private val knowledgeProvider: MemoryKnowledgeProvider? = null,
-    private val profile: AgentProfile? = null,
+    private val profile: MemoryProfile? = null,
 ) {
 
     /**

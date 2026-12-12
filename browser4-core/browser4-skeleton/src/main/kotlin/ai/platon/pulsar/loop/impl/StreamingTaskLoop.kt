@@ -143,9 +143,12 @@ open class StreamingTaskLoop(
                 while (running.get() && cx.isActive) {
                     // The swarm session may have been closed and recreated;
                     // re-resolve it so a fresh runner is bound to the live one.
-                    currentSession = cx.sessions.values
-                        .firstOrNull { it.label == SWARM_SESSION_LABEL && it.isActive }
-                        ?: currentSession
+                    // A closed session must never be kept: its config (engine
+                    // channel included) is what every fetch of this loop uses,
+                    // so a stale one silently drives the wrong engine.
+                    currentSession = liveSwarmSession(cx)
+                        ?: currentSession.takeIf { it.isActive }
+                        ?: resolveFetchSession(cx)
 
                     // clear the global illegal states, so the newly created crawler can work properly
                     StreamingTaskRunner.clearIllegalState()
@@ -159,11 +162,19 @@ open class StreamingTaskLoop(
                     job.join()
 
                     if (running.get() && cx.isActive) {
-                        logger.warn(
-                            "Task runner #{} exited unexpectedly, restarting in {}s | {}",
-                            taskRunner.id, 2, taskRunner
-                        )
-                        delay(2000)
+                        if (taskRunner.isFetchSessionStale()) {
+                            // Expected: the swarm session was closed or replaced.
+                            logger.info(
+                                "Fetch session #{} was closed or replaced; rebinding the crawl loop | {}",
+                                taskRunner.session.id, taskRunner
+                            )
+                        } else {
+                            logger.warn(
+                                "Task runner #{} exited unexpectedly, restarting in {}s | {}",
+                                taskRunner.id, 2, taskRunner
+                            )
+                            delay(2000)
+                        }
                     }
                 }
             }
@@ -195,13 +206,6 @@ open class StreamingTaskLoop(
      * */
     internal fun resolveFetchSession(context: AbstractPulsarContext): PulsarSession {
         val sessions = context.sessions.values
-
-        // A session that owns a tab is never usable here, whatever its label:
-        // tabs are bound lazily (the first `open`/`goto` on the swarm session
-        // binds one), so "the swarm session" is not tab-free *by construction*,
-        // only by design.  Adopting a tab-bound one would re-serialize every
-        // submitted URL behind that single tab.
-        fun PulsarSession.ownsNoTab() = boundDriver == null && boundBrowser == null
 
         val swarm = sessions.firstOrNull { it.label == SWARM_SESSION_LABEL && it.isActive }
         if (swarm != null) {
@@ -275,5 +279,26 @@ open class StreamingTaskLoop(
          * Label of the tab-free session the loop owns when no swarm session exists.
          * */
         const val FETCH_SESSION_LABEL = "FETCH"
+
+        /**
+         * The live swarm session this loop can fetch through, or `null`.
+         *
+         * A session that owns a tab is never returned, whatever its label: tabs
+         * are bound lazily (the first `open`/`goto` on the swarm session binds
+         * one), so "the swarm session" is not tab-free *by construction*, only
+         * by design. Adopting a tab-bound one would re-serialize every
+         * submitted URL behind that single tab.
+         *
+         * The loop must fetch through this session, not through whichever
+         * session happened to exist when it started: the session config (engine
+         * channel, display mode, profile mode, ...) decides the browser, so a
+         * closed session would silently keep driving the old engine.
+         * */
+        internal fun liveSwarmSession(context: AbstractPulsarContext): PulsarSession? =
+            context.sessions.values.firstOrNull {
+                it.label == SWARM_SESSION_LABEL && it.isActive && it.ownsNoTab()
+            }
+
+        internal fun PulsarSession.ownsNoTab() = boundDriver == null && boundBrowser == null
     }
 }

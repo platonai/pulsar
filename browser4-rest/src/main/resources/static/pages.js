@@ -46,6 +46,7 @@ function placeholderSvg(label) {
 }
 
 const PH_INACTIVE = placeholderSvg("inactive tab — click to capture");
+const PH_FAILED = placeholderSvg("capture failed — click to retry");
 const PH_SWARM = placeholderSvg("swarm tab — placeholder only");
 
 function sleep(ms) {
@@ -76,12 +77,16 @@ async function fetchShot(item, force) {
       await sleep(1000);
       continue;
     }
-    if (resp.ok) return { blob: await resp.blob() };
+    // 202 Accepted means the capture is still running. Response.ok is true for
+    // every 2xx, so this branch must come first — otherwise the JSON
+    // {"status":"capturing"} body is handed to <img> as if it were a PNG and the
+    // card shows a broken image instead of polling until the capture finishes.
     if (resp.status === 202) {
       const retryAfter = parseInt(resp.headers.get("Retry-After") || "1", 10);
       await sleep(Math.min(3000, retryAfter * 1000));
       continue;
     }
+    if (resp.ok) return { blob: await resp.blob() };
     return { status: resp.status };
   }
   return { error: "timeout" };
@@ -129,7 +134,13 @@ function buildShot(item) {
     box.innerHTML = "";
     const p = document.createElement("div");
     p.className = "ph";
-    p.innerHTML = ph;
+    // `ph` is a data URI, not markup — hand it to an <img>, otherwise the raw
+    // "data:image/svg+xml;..." string is inserted as text and the panel shows
+    // the URI itself instead of the placeholder graphic.
+    const phImg = document.createElement("img");
+    phImg.src = ph;
+    phImg.alt = "";
+    p.appendChild(phImg);
     box.appendChild(p);
     box.appendChild(overlay);
     box.title = title;
@@ -158,7 +169,7 @@ function buildShot(item) {
       adoptBlob(result.blob);
       box.title = "Click to re-capture";
     } else {
-      showPlaceholder(PH_INACTIVE, "Capture failed — click to retry");
+      showPlaceholder(PH_FAILED, "Capture failed — click to retry");
     }
   }
 

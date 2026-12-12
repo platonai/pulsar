@@ -572,7 +572,7 @@ data class AgentAccessPolicy(
 
         /** Methods that modify workspace files. */
         private val MUTATE_METHODS = setOf(
-            "write", "append", "replace", "replaceRegex", "editLines", "insertAfter",
+            "write", "replace", "replaceRegex", "editLines", "insertAfter",
             "delete", "mkdir", "copy", "move", "revert",
             "scaffold", "scaffoldToDir", "scaffoldFromExample", "scaffoldFlow",
             "devTask", "resumeDevTask", "trapCheck",
@@ -581,6 +581,9 @@ data class AgentAccessPolicy(
         /** Methods that spawn a shell or execute arbitrary code. */
         private val EXEC_METHODS = setOf(
             "shell", "shellOutput", "shellStatus", "shellList", "shellSetEnv", "runCode",
+            // `shellKill` terminates a process the same executor started and `shellWait` blocks on
+            // it; both are EXEC because they only mean anything for a session `shell` created.
+            "shellKill", "shellWait",
         )
 
         /**

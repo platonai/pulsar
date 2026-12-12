@@ -11,6 +11,7 @@ import ai.platon.pulsar.agentic.tools.advanced.crawl.SwarmFacade
 import ai.platon.pulsar.agentic.tools.advanced.crawl.SwarmSessionProvider
 import ai.platon.pulsar.agentic.tools.advanced.crawl.common.ScrapeHyperlink
 import ai.platon.pulsar.agentic.tools.advanced.crawl.common.ScrapeHyperlinkFactory
+import ai.platon.pulsar.agentic.tools.advanced.crawl.failedToSubmit
 import ai.platon.pulsar.common.ResourceStatus
 import ai.platon.pulsar.common.serialize.json.pulsarObjectMapper
 import ai.platon.pulsar.persist.metadata.ProtocolStatusCodes
@@ -25,7 +26,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import org.apache.commons.collections4.MultiMapUtils
 import org.slf4j.LoggerFactory
 import org.springframework.boot.context.event.ApplicationReadyEvent
 import org.springframework.context.event.EventListener
@@ -74,26 +74,17 @@ open class SwarmService(
         }
 
     /**
-     * The response status index, the key is the status code, the value is the response's id.
-     * Used for O(1) count-by-status queries.  Kept in sync with [responseCache] via the
-     * removal listener.
-     * */
-    private val responseStatusIndex = MultiMapUtils.newListValuedHashMap<Int, String>()
-
-    /**
      * Size-bounded, time-expiring cache of swarm task responses.
      *
      * - At most 100 000 entries; LRU eviction beyond that via Caffeine's
      *   Window TinyLFU policy.
      * - NOT_FOUND lookups are never cached — only real task responses go in.
-     * - Evicted entries are removed from [responseStatusIndex] by the removal listener.
      * - Persisted to a JSONL file so task statuses survive restarts.
      * */
     val responseCache: Cache<String, ScrapeResponse> = Caffeine.newBuilder()
         .maximumSize(100_000)
         .removalListener<String, ScrapeResponse> { key, value, cause ->
             if (value != null && cause.wasEvicted()) {
-                responseStatusIndex[value.statusCode]?.remove(key)
                 logger.debug(
                     "Evicted swarm task {} (status={}, cause={})",
                     key, value.statusCode, cause
@@ -204,7 +195,6 @@ open class SwarmService(
                 }
 
                 responseCache.put(id, response)
-                responseStatusIndex[response.statusCode].add(id)
             }
         }
     }
@@ -219,15 +209,14 @@ open class SwarmService(
         }
         if (stale.isEmpty()) return
 
-        stale.forEach {
-            responseCache.invalidate(it.key)
-            responseStatusIndex[it.value.statusCode]?.remove(it.key)
-        }
+        stale.forEach { responseCache.invalidate(it.key) }
         logger.info("Compacted {} expired swarm tasks (TTL: {} min)", stale.size, taskTtlMinutes)
 
         // Rewrite the persistence file so compacted tasks don't revive on restart.
-        persistence.clear()
-        responseCache.asMap().values.forEach { persistence.append(it) }
+        // `rewrite` replaces the file atomically: clearing it first and re-appending
+        // entry by entry left a window in which a crash (or a concurrent writer)
+        // lost task history that no longer existed anywhere.
+        persistence.rewrite { responseCache.asMap().values.toList() }
     }
 
     /**
@@ -284,9 +273,8 @@ open class SwarmService(
             }
         }
 
-        for ((id, response) in stale) {
+        for (response in stale.map { it.value }) {
             val hung = response.startedTime != null
-            responseStatusIndex[response.statusCode]?.remove(id)
             response.statusCode = ResourceStatus.SC_REQUEST_TIMEOUT
             response.pageStatusCode = ProtocolStatusCodes.SC_REQUEST_TIMEOUT
             response.finishTime = now
@@ -300,7 +288,6 @@ open class SwarmService(
                     "${stalledForSeconds.coerceAtLeast(queueStallTimeoutSeconds)}s, so it cannot be consumed. " +
                     "Check the swarm session's browser contexts, or recreate the session and re-submit."
             }
-            responseStatusIndex[response.statusCode]?.add(id)
             persistence.append(response)
             if (hung) {
                 hungCount++
@@ -348,7 +335,18 @@ open class SwarmService(
         responseCache.put(hyperlink.uuid, hyperlink.response)
         hyperlink.response.id = hyperlink.uuid
         persistence.append(hyperlink.response)
-        s.submit(hyperlink)
+        try {
+            s.submit(hyperlink)
+        } catch (e: Exception) {
+            // The task is already cached and persisted, so swallowing this would leave a
+            // task queued with no worker: nothing would ever complete it, and the caller
+            // would keep polling a task that can never run.  Mark it terminal and rethrow
+            // so the HTTP layer reports the failure instead of a 201.
+            hyperlink.response.failedToSubmit(e)
+            persistence.append(hyperlink.response)
+            logger.warn("Failed to submit the swarm task | {} | batch: {}", hyperlink.uuid, batchId, e)
+            throw e
+        }
         logger.debug("Swarm task submitted: {} batch={} sql={}", hyperlink.uuid, batchId, request.sql)
         return hyperlink.uuid
     }
@@ -451,15 +449,13 @@ open class SwarmService(
         val pending = all.filter { !it.value.isDone && !isDelivered(it.value) }
         val delivered = all.count { isDelivered(it.value) }
 
-        for ((id, response) in pending) {
-            responseStatusIndex[response.statusCode]?.remove(id)
+        for (response in pending.map { it.value }) {
             response.statusCode = ResourceStatus.SC_GONE
             response.pageStatusCode = ProtocolStatusCodes.SC_REQUEST_TIMEOUT
             response.finishTime = now
             response.lastModifiedTime = now
             response.isDone = true
             response.message = response.message ?: reason
-            responseStatusIndex[response.statusCode]?.add(id)
             persistence.append(response)
         }
 
@@ -489,21 +485,31 @@ open class SwarmService(
     }
 
     /**
-     * Get the response count by status code
+     * Get the response count by status code.
+     *
+     * Counted by scanning the cache: the previous O(1) status index was only
+     * written when a task was created (201), never updated on completion, so
+     * `count(200)` always answered 0.  The cache is bounded at 100k entries and
+     * this endpoint is no longer on the CLI's hot path.
      * */
     override fun count(statusCode: Int): Int {
         return when (statusCode) {
             0 -> responseCache.estimatedSize().toInt()
-            else -> responseStatusIndex[statusCode]?.size ?: 0
+            else -> responseCache.asMap().values.count { it.statusCode == statusCode }
         }
     }
 
     /**
-     * Return cache statistics for observability.
+     * Observability snapshot of the swarm task store: task lifecycle split plus
+     * the cache's hit/eviction statistics.  Read by the system status panel.
      * */
-    fun cacheStats(): Map<String, Any> {
+    override fun cacheStats(): Map<String, Any> {
         val stats = responseCache.stats()
+        val done = responseCache.asMap().values.count { it.isDone }
         return mapOf(
+            "total" to responseCache.estimatedSize(),
+            "done" to done,
+            "running" to (responseCache.estimatedSize().toInt() - done),
             "estimatedSize" to responseCache.estimatedSize(),
             "hitCount" to stats.hitCount(),
             "missCount" to stats.missCount(),
@@ -518,7 +524,6 @@ open class SwarmService(
     private fun createScrapeHyperlink(request: ScrapeRequest, agenticSession: GenericAgenticSession): ScrapeHyperlink {
         return ScrapeHyperlinkFactory.create(request, agenticSession) { link ->
             responseCache.put(link.uuid, link.response)
-            responseStatusIndex[link.response.statusCode].add(link.uuid)
             persistence.append(link.response)
         }
     }

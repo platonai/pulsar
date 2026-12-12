@@ -20,6 +20,7 @@ import ai.platon.pulsar.api.Browser
 import ai.platon.pulsar.api.BrowserManager
 import ai.platon.pulsar.api.WebDriver
 import ai.platon.pulsar.persist.WebPage
+import ai.platon.pulsar.protocol.browser.emulator.BrowserLaunchExhaustedException
 import ai.platon.pulsar.protocol.browser.emulator.WebDriverPoolExhaustedException
 import ai.platon.pulsar.skeleton.common.AppSystemInfo
 import ai.platon.pulsar.skeleton.common.metrics.MetricsSystem
@@ -70,6 +71,16 @@ class LoadingWebDriverPool constructor(
          * A wait at least this long is reported at the warn level, throttled, see [reportDriverWait].
          * */
         var WAIT_WARN_THRESHOLD = Duration.ofSeconds(10)
+
+        /**
+         * How many consecutive launch failures make the pool stop trying to launch its browser.
+         *
+         * A single failure can be transient (another process is still shutting down and
+         * releasing the profile), so the first failures are retried.  A launch that fails this
+         * many times in a row is terminal for the pool's lifetime: every page of a crawl would
+         * fail the same way, and the normal per-page backoff only wastes the task timeout.
+         * */
+        var MAX_CONSECUTIVE_LAUNCH_FAILURES = 3
     }
 
     private val logger = LoggerFactory.getLogger(LoadingWebDriverPool::class.java)
@@ -116,6 +127,19 @@ class LoadingWebDriverPool constructor(
     private val launchEventsEmitted = AtomicBoolean()
     private val _numCreatedDrivers = AtomicInteger()
     private val _numWaitingTasks = AtomicInteger()
+
+    /** Consecutive [BrowserLaunchException]s, reset by every successful launch. */
+    private val consecutiveLaunchFailures = AtomicInteger()
+
+    /**
+     * The terminal launch failure, once [MAX_CONSECUTIVE_LAUNCH_FAILURES] is reached.
+     *
+     * Latching it is what turns a profile-level problem (locked user data dir, missing
+     * binary) into an immediate failure for every later fetch instead of one launch
+     * attempt and one backoff per page.
+     * */
+    @Volatile
+    private var launchFailure: BrowserLaunchExhaustedException? = null
 
     /**
      * Number of created drivers, should be equal to numStandby + numWorking + numRetired.
@@ -637,13 +661,33 @@ class LoadingWebDriverPool constructor(
 
     @Throws(WebDriverException::class)
     private fun computeBrowserAndDriver0(conf: MutableConfig): WebDriver {
+        // A pool whose browser cannot launch is not going to recover by trying once per page:
+        // fail every fetch immediately, with the original launch error as the reason.
+        launchFailure?.let { throw it }
+
         logger.debug("Launch browser and new driver | {}", browserId)
 
         // Use BrowserFactory's default settings
         val settings = browserManager.settings
         //  Launch a browser. If the browser with the id is already launched, return the existing one.
         // val browser = _browser ?: browserFactory.launch(browserId, settings)
-        val browser = _browser ?: browserManager.launch(browserId, settings)
+        val browser = try {
+            _browser ?: browserManager.launch(browserId, settings)
+        } catch (e: BrowserLaunchException) {
+            val failures = consecutiveLaunchFailures.incrementAndGet()
+            if (failures >= MAX_CONSECUTIVE_LAUNCH_FAILURES) {
+                val exhausted = BrowserLaunchExhaustedException(
+                    "Browser '$browserId' could not be launched $failures consecutive times; " +
+                        "the driver pool stopped trying. Last error: ${e.message}",
+                    e
+                )
+                launchFailure = exhausted
+                logger.error("{}", exhausted.message)
+                throw exhausted
+            }
+            throw e
+        }
+        consecutiveLaunchFailures.set(0)
         check(browser.isActive)
         // open a new tab about:blank
         val driver = browser.newDriver()

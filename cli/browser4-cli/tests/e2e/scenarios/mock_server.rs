@@ -8438,6 +8438,137 @@ pub(super) fn test_agent_cancel_command(ctx: &mut E2ECtx) {
 }
 
 // ---------------------------------------------------------------------------
+// agent-answer (POST /api/commands/{id}/answer) — the system.askUser channel
+// ---------------------------------------------------------------------------
+
+pub(super) fn test_agent_answer_command(ctx: &mut E2ECtx) {
+    reset_cli_artifacts(ctx);
+
+    let mock_server = MockBrowser4Server::start();
+    ctx.browser4_base_url = mock_server.base_url();
+
+    // `--question-id` is what keeps a late answer off the next question.
+    let answered = run_command(
+        ctx,
+        &[
+            "agent",
+            "answer",
+            "agent-task-1",
+            "Shanghai",
+            "--question-id",
+            "q-7f3c9a",
+        ],
+    );
+    assert!(
+        answered.stdout.contains("Answer delivered to agent task agent-task-1"),
+        "Expected an answer confirmation in:\n{}",
+        answered.stdout
+    );
+
+    let snapshot = mock_server.snapshot();
+    assert_eq!(
+        snapshot.agent_answer_calls,
+        vec![(
+            "agent-task-1".to_string(),
+            "Shanghai".to_string(),
+            Some("q-7f3c9a".to_string()),
+        )],
+        "Expected the answer, question id and task id to reach /answer"
+    );
+
+    // Missing answer text is a hard CLI error before any HTTP request.
+    run_command_expecting_failure(
+        ctx,
+        &["agent", "answer", "agent-task-1"],
+        "Missing required argument",
+    );
+}
+
+// ---------------------------------------------------------------------------
+// agent status: one "waiting for you" line for questions and approvals
+// ---------------------------------------------------------------------------
+
+pub(super) fn test_agent_status_summarizes_waiting(ctx: &mut E2ECtx) {
+    reset_cli_artifacts(ctx);
+
+    let mock_server = MockBrowser4Server::start();
+    ctx.browser4_base_url = mock_server.base_url();
+
+    let task_id = "agent-task-1";
+    // The question rides the status envelope; the approvals live behind /access, so the
+    // client has to read both to report the run as blocked on an operator.
+    mock_server.set_command_status_response(
+        task_id,
+        serde_json::json!({
+            "taskId": task_id,
+            "status": "running",
+            "statusCode": 200,
+            "pendingQuestion": {
+                "questionId": "q-1",
+                "question": "Which city should the report use?",
+                "options": ["Beijing", "Shanghai"],
+                "allowFreeText": true
+            }
+        }),
+    );
+    mock_server.set_agent_access_view(
+        task_id,
+        serde_json::json!({
+            "taskId": task_id,
+            "state": "pending",
+            "pending": [
+                {"requestId": "req-2", "effect": "fs.exec", "target": "npm"},
+                {"requestId": "req-1", "effect": "fs.write", "target": "src/generated"}
+            ],
+            "grants": [],
+            "report": "2 pending request(s), 0 active grant(s)"
+        }),
+    );
+
+    let status = run_command(ctx, &["agent", "status", task_id]);
+    let stdout = &status.stdout;
+    assert!(
+        stdout.contains("⏸ waiting for you: 1 question, 2 pending approvals"),
+        "the status view folds both channels into one line:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("question: Which city should the report use? [options: Beijing | Shanghai]"),
+        "the question stays visible:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("agent answer agent-task-1 --question-id q-1"),
+        "the line says how to answer:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("/approve req-1 in `agent run -i` (+1 more)"),
+        "the line says how to approve, with the remaining count:\n{stdout}"
+    );
+    assert!(
+        mock_server
+            .snapshot()
+            .agent_access_calls
+            .contains(&format!("GET /api/agent/{task_id}/access")),
+        "the CLI must read the access view it summarizes"
+    );
+
+    // Nothing pending: the line disappears instead of reporting zeros.
+    mock_server.set_command_status_response(
+        task_id,
+        serde_json::json!({"taskId": task_id, "status": "running", "statusCode": 200}),
+    );
+    mock_server.set_agent_access_view(
+        task_id,
+        serde_json::json!({"taskId": task_id, "state": "idle", "pending": [], "grants": []}),
+    );
+    let idle = run_command(ctx, &["agent", "status", task_id]);
+    assert!(
+        !idle.stdout.contains("waiting for you"),
+        "an idle run must not show a waiting line:\n{}",
+        idle.stdout
+    );
+}
+
+// ---------------------------------------------------------------------------
 // config family (local config.json + server-side /api/config REST)
 // ---------------------------------------------------------------------------
 
@@ -8874,6 +9005,28 @@ pub(super) fn test_code_command_family(ctx: &mut E2ECtx) {
     run_command(ctx, &["code", "diff", file]);
     run_command(ctx, &["code", "changes"]);
     run_command(ctx, &["code", "shell", "echo hi"]);
+    // `--script-file` is a CLI-only convenience: the local file is read into `script`, and the
+    // file path itself must never reach the backend. This is the path an agent uses for a
+    // multi-line/large script, so it rides the same `coding_shell` call.
+    let script_file = tempfile::Builder::new()
+        .prefix("b4-e2e-script-")
+        .suffix(".py")
+        .tempfile()
+        .expect("create temp script file");
+    std::fs::write(script_file.path(), "print('hi')\n").expect("write temp script");
+    run_command(
+        ctx,
+        &[
+            "code",
+            "shell",
+            "--script-file",
+            script_file.path().to_str().expect("utf-8 temp path"),
+            "--script-path",
+            ".b4scratch/job.py",
+            "--interpreter",
+            "python",
+        ],
+    );
     run_command(ctx, &["code", "scaffold", "js"]);
     run_command(ctx, &["code", "validate", "js"]);
     run_command(ctx, &["code", "mvn", "browser4-rest"]);
@@ -8883,6 +9036,18 @@ pub(super) fn test_code_command_family(ctx: &mut E2ECtx) {
     run_command(ctx, &["code", "workspace"]);
     run_command(ctx, &["code", "javap", "java.lang.String"]);
 
+    // Background sessions: one start, then the session commands that poll, inspect, wait and
+    // stop it. The mock answers a canned handle, so what is asserted below is the request the
+    // CLI builds (the `background` flag, the byte offset, the wait bound).
+    run_command(
+        ctx,
+        &["code", "shell", "mvn test", "--timeout", "1800", "--background"],
+    );
+    run_command(ctx, &["code", "shell", "output", "devshell-1", "--offset", "100"]);
+    run_command(ctx, &["code", "shell", "status", "devshell-1"]);
+    run_command(ctx, &["code", "shell", "wait", "devshell-1", "--timeout", "5"]);
+    run_command(ctx, &["code", "shell", "kill", "devshell-1"]);
+
     // Every expected coding_* tool must have been called exactly once (the
     // two code-write invocations count separately).
     let tool_calls = mock_server.snapshot().tool_calls;
@@ -8890,7 +9055,6 @@ pub(super) fn test_code_command_family(ctx: &mut E2ECtx) {
     names.sort_unstable();
     for tool in [
         "coding_write",
-        "coding_append",
         "coding_replace",
         "coding_read",
         "coding_delete",
@@ -8926,7 +9090,8 @@ pub(super) fn test_code_command_family(ctx: &mut E2ECtx) {
         .iter()
         .filter(|call| call.tool == "coding_write")
         .collect();
-    assert_eq!(write_calls.len(), 2, "expected two coding_write calls");
+    // `code write` twice, plus `code append` — which is coding_write with mode=append.
+    assert_eq!(write_calls.len(), 3, "expected three coding_write calls");
     let stdin_call = write_calls
         .iter()
         .find(|call| call.arguments.get("content").and_then(|v| v.as_str()) == Some("content from stdin"))
@@ -8936,6 +9101,12 @@ pub(super) fn test_code_command_family(ctx: &mut E2ECtx) {
         "CLI-only --stdin flag must not be forwarded, got: {:?}",
         stdin_call.arguments
     );
+    let append_call = write_calls
+        .iter()
+        .find(|call| call.arguments.get("mode").and_then(|v| v.as_str()) == Some("append"))
+        .unwrap_or_else(|| panic!("expected an append-mode coding_write call: {:?}", write_calls));
+    assert_eq!(append_call.arguments["path"], "sample.txt");
+    assert_eq!(append_call.arguments["content"], "more");
 
     // camelCase mapping: code-diff sends the path as `path`.
     let diff_calls: Vec<_> = tool_calls
@@ -8944,6 +9115,58 @@ pub(super) fn test_code_command_family(ctx: &mut E2ECtx) {
         .collect();
     assert_eq!(diff_calls.len(), 1, "expected one coding_diff call");
     assert_eq!(diff_calls[0].arguments["path"], "sample.txt");
+
+    // `--script-file` content must arrive as `script`, with the other flags mapped and the
+    // CLI-only file path absent; a regression silently sends an empty command or leaks the path.
+    let shell_calls: Vec<_> = tool_calls
+        .iter()
+        .filter(|call| call.tool == "coding_shell")
+        .collect();
+    assert_eq!(shell_calls.len(), 3, "expected three coding_shell calls");
+    let script_call = shell_calls
+        .iter()
+        .find(|call| call.arguments.get("script").is_some())
+        .unwrap_or_else(|| panic!("expected a coding_shell call carrying script: {shell_calls:?}"));
+    assert_eq!(script_call.arguments["script"], "print('hi')\n");
+    assert_eq!(script_call.arguments["scriptPath"], ".b4scratch/job.py");
+    assert_eq!(script_call.arguments["interpreter"], "python");
+    assert!(
+        script_call.arguments.get("scriptFile").is_none(),
+        "CLI-only --script-file must not be forwarded, got: {:?}",
+        script_call.arguments
+    );
+    assert!(
+        script_call
+            .arguments
+            .get("command")
+            .map_or(true, |v| v.is_null()),
+        "a script call must not carry an empty command: {:?}",
+        script_call.arguments
+    );
+
+    // `--background` must reach the backend as `background: true` (it is what turns the call
+    // into a session start), and the session commands must carry the id they were given.
+    let background_call = shell_calls
+        .iter()
+        .find(|call| call.arguments.get("background").and_then(|v| v.as_bool()) == Some(true))
+        .unwrap_or_else(|| panic!("expected a coding_shell call with background:true: {shell_calls:?}"));
+    assert_eq!(background_call.arguments["command"], "mvn test");
+    assert_eq!(background_call.arguments["timeoutSeconds"], 1800);
+
+    let output_call = tool_calls
+        .iter()
+        .find(|call| call.tool == "coding_shellOutput")
+        .unwrap_or_else(|| panic!("expected a coding_shellOutput call: {tool_calls:?}"));
+    assert_eq!(output_call.arguments["sessionId"], "devshell-1");
+    assert_eq!(output_call.arguments["offset"], 100);
+
+    for tool in ["coding_shellStatus", "coding_shellKill", "coding_shellWait"] {
+        let call = tool_calls
+            .iter()
+            .find(|call| call.tool == tool)
+            .unwrap_or_else(|| panic!("expected a {tool} call: {tool_calls:?}"));
+        assert_eq!(call.arguments["sessionId"], "devshell-1");
+    }
 }
 
 // ---------------------------------------------------------------------------

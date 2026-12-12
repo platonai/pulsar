@@ -52,6 +52,14 @@ interface SwarmFacade {
     fun count(statusCode: Int): Int
 
     /**
+     * Observability snapshot of the task store: the task lifecycle split
+     * (`total`/`done`/`running`) plus the underlying cache's size, hit rate and
+     * eviction counters.  Consumed by the system status panel; implementations
+     * must stay side-effect free and cheap enough to call on every poll.
+     */
+    fun cacheStats(): Map<String, Any>
+
+    /**
      * Abort all pending (non-terminal) tasks with a clear failure reason.
      *
      * Pending tasks belong to a live swarm session: once that session is closed

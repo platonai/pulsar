@@ -4,6 +4,7 @@ import ai.platon.pulsar.agentic.context.AgenticContext
 import ai.platon.pulsar.agentic.skills.DefinitionBackedSkill
 import ai.platon.pulsar.agentic.skills.SkillRegistry
 import ai.platon.pulsar.agentic.tools.builtin.TabActivity
+import ai.platon.pulsar.agentic.tools.advanced.crawl.SwarmFacadeRegistry
 import ai.platon.pulsar.api.AbstractWebDriver
 import ai.platon.pulsar.boot.plugin.PluginCompatibility
 import ai.platon.pulsar.boot.plugin.PluginService
@@ -14,7 +15,6 @@ import ai.platon.pulsar.common.config.ImmutableConfig
 import ai.platon.pulsar.common.config.AppConstants
 import ai.platon.pulsar.protocol.browser.driver.WebDriverPoolManager
 import ai.platon.pulsar.protocol.browser.resolver.BrowserBinaryResolverRegistry
-import ai.platon.pulsar.rest.api.service.ScrapeService
 import ai.platon.pulsar.rest.session.ManagedSession
 import ai.platon.pulsar.rest.session.PulsarSessionManager
 import ai.platon.pulsar.rest.session.SessionKind
@@ -61,7 +61,6 @@ class SystemStatusController(
     val agenticContext: AgenticContext,
     val pluginService: PluginService,
     val skillService: SkillService,
-    val scrapeService: ScrapeService,
     val gitProperties: GitProperties? = null,
     @Value("\${logging.dir:logs}") private val loggingDir: String = "logs",
 ) {
@@ -218,11 +217,6 @@ class SystemStatusController(
      */
     private fun swarmInfo(): Map<String, Any?> {
         val swarmSession = sessionManager.getAllSessions().firstOrNull { it.kind == SessionKind.SWARM }
-        val taskSummary = try {
-            scrapeService.summary()
-        } catch (e: Exception) {
-            null
-        }
         return mapOf(
             "session" to swarmSession?.let { s ->
                 mapOf(
@@ -234,8 +228,26 @@ class SystemStatusController(
                     "lastAccessedAt" to s.lastAccessedAt,
                 )
             },
-            "tasks" to taskSummary,
+            "tasks" to swarmTaskStats(),
         )
+    }
+
+    /**
+     * Task-store snapshot published by the swarm plugin.
+     *
+     * This used to read `ScrapeService.summary()`, which describes the `/api/scrape`
+     * store, not the swarm tasks — the panel showed numbers unrelated to the swarm.
+     * Returns an empty map when the plugin is not installed: the status endpoint
+     * must stay available without it.
+     */
+    private fun swarmTaskStats(): Map<String, Any> {
+        val facade = SwarmFacadeRegistry.instance.get() ?: return emptyMap()
+        return try {
+            facade.cacheStats()
+        } catch (e: Exception) {
+            logger.warn("Failed to read swarm task stats: {}", e.message)
+            emptyMap()
+        }
     }
 
     /**

@@ -15,7 +15,7 @@
     <parent>
         <groupId>ai.platon.pulsar</groupId>
         <artifactId>browser4</artifactId>
-        <version>4.17.5-SNAPSHOT</version>
+        <version>4.17.7-SNAPSHOT</version>
         <relativePath>../../pom.xml</relativePath>
     </parent>
 
@@ -150,6 +150,17 @@
     <profiles>
         <profile>
             <id>native</id>
+            <dependencies>
+                <!-- Native images cannot load plugins from plugins/ (JVM
+                     classloading is fixed at build time), so the memory backend is
+                     compiled into the image. The JVM bundle keeps it in plugins/
+                     instead, to avoid loading the same auto-configuration twice. -->
+                <dependency>
+                    <groupId>ai.platon.pulsar</groupId>
+                    <artifactId>browser4-memory</artifactId>
+                    <version>${project.version}</version>
+                </dependency>
+            </dependencies>
             <build>
                 <plugins>
                     <plugin>

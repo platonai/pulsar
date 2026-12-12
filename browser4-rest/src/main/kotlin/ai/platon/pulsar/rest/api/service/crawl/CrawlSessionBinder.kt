@@ -1,5 +1,6 @@
 package ai.platon.pulsar.rest.api.service.crawl
 
+import ai.platon.browser4.common.B4Constants.BROWSER_CHANNEL
 import ai.platon.browser4.common.B4Constants.DEFAULT_SESSION_ID
 import ai.platon.pulsar.api.Browser
 import ai.platon.pulsar.rest.session.PulsarSessionManager
@@ -35,6 +36,19 @@ internal data class CrawlSessionBinding(
 )
 
 /**
+ * The crawl was told to fetch through a session that names its own browser
+ * channel, and that browser could not be resolved.
+ *
+ * Falling back to the shared driver pool would answer with a *different* engine
+ * than the one the caller asked for — a moli crawl would quietly run on Chrome,
+ * and an unrelated Chrome failure (a locked profile, `exit code 21`) could drag
+ * it down.  Failing the seed with this reason keeps the crawl honest and keeps
+ * the failure inside the task instead of stalling it.
+ */
+internal class CrawlBrowserBindingException(message: String, cause: Throwable? = null) :
+    IllegalStateException(message, cause)
+
+/**
  * Resolves the browser context a crawl runs in.
  *
  * Three modes, in the order [CrawlRequest] documents them:
@@ -63,6 +77,10 @@ internal class CrawlSessionBinder(
      * @return the binding, or null when it cannot be resolved (no browser could
      *   be launched for the requested profile/session); the crawl then falls back
      *   to the historical pool-driven fetch instead of failing the whole task
+     * @throws CrawlBrowserBindingException when the named session carries its own
+     *   `browser.channel` and that browser cannot be resolved — the shared pool
+     *   would serve the request with a *different* engine, so there is no
+     *   acceptable fallback and the seed must fail with the real reason
      */
     fun bind(taskId: String, request: CrawlRequest): CrawlSessionBinding? {
         val profile = request.profile?.trim()?.takeIf { it.isNotEmpty() }
@@ -74,6 +92,9 @@ internal class CrawlSessionBinder(
             } else {
                 bindSession(taskId, requestedSession)
             }
+        } catch (e: CrawlBrowserBindingException) {
+            logger.error("Crawl {}: {}", taskId, e.message)
+            throw e
         } catch (e: Exception) {
             logger.warn(
                 "Crawl {}: could not bind a browser for profile='{}' session='{}' ({}); " +
@@ -132,18 +153,43 @@ internal class CrawlSessionBinder(
      * The session is resolved through [PulsarSessionManager], so a named session
      * keeps its dedicated profile directory and the DEFAULT session is the same
      * one `open`/`goto` drove.
+     *
+     * The session's channel travels with the crawl: it is copied into the crawl's
+     * own session config so pages that end up on the pool path still resolve the
+     * engine the caller asked for (`ChannelAwareBrowserFetcher`); and when the
+     * session names a channel, a failure to resolve its browser fails the seed
+     * instead of falling back to the shared — usually Chrome — pool.
      */
     private fun bindSession(taskId: String, sessionId: String): CrawlSessionBinding {
         val managed = sessionManager.getOrCreateSession(sessionId)
         val target = managed.agenticSession
-        val browser = target.boundBrowser ?: target.getOrCreateBoundDriver().browser
+        val channel = target.sessionConfig.get(BROWSER_CHANNEL)?.trim()?.takeIf { it.isNotEmpty() }
+
+        val browser = try {
+            target.boundBrowser ?: target.getOrCreateBoundDriver().browser
+        } catch (e: Exception) {
+            if (channel == null) {
+                // No channel named: the pool serves the same engine, so the historical
+                // fallback is still the least destructive outcome (see bind()).
+                throw e
+            }
+            throw CrawlBrowserBindingException(
+                "SESSION_BROWSER_UNAVAILABLE: the crawl was told to fetch through session " +
+                    "'$sessionId' on channel '$channel', but that browser could not be resolved " +
+                    "(${e.message}). Refusing to fall back to the shared driver pool, which would " +
+                    "fetch with a different browser. If another Browser4-managed '$channel' browser " +
+                    "is still running on the same profile, stop it and retry.",
+                e
+            )
+        }
 
         // The crawl's own session carries the browser bean and nothing else: no
         // driver, so concurrent loads lease their own tabs; and the bean is put
         // directly (not via bindBrowser) so closing this session cannot close a
-        // browser the caller still owns.
+        // browser the caller still owns.  The channel is carried too, so a load that
+        // does reach the fetch layer without the bean still resolves the same engine.
         val session = sessionManager.agenticContext.createSession(
-            PulsarSettings(label = crawlSessionLabel(taskId))
+            PulsarSettings(label = crawlSessionLabel(taskId), channel = channel)
         )
         session.sessionConfig.putBean(browser)
 

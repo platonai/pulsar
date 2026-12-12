@@ -48,19 +48,28 @@
   - [🧩 编程内核（browser4-coding）](#-编程内核browser4-coding)
   - [🧪 测试夹具服务器（MockSite）](#-测试夹具服务器mocksite)
   - [🤝 支持与社区](#-支持与社区)
+    - [联系我们](#联系我们)
   - [📜 文档](#-文档)
-  - [🔧 代理配置](#-代理配置---解锁网站访问)
+  - [🔧 代理配置 - 解锁网站访问](#-代理配置---解锁网站访问)
   - [许可证](#许可证)
   - [友链](#友链)
 <!-- /TOC -->
 
 ## 🌟 项目简介
 
-💖 **Browser4 — 面向 AI Agent 的新一代智能浏览器引擎，连接网页、数据与自动化任务。** 💖
+💖 **Browser4 — 一个 Agent，驱动所有浏览器，规模化智能提取。** 💖
+
+> **一个 Agent，驱动所有浏览器。** 同一套 Rust CLI、同一套 MCP 工具、同一个 skill —— Browser4 覆盖它能接入的每一种浏览器：
+>
+> - **托管启动** —— Chrome、Brave、ego-lite、CloakBrowser、Lightpanda、Moli、Obscura
+> - **CDP 附加** —— Chrome 与 Edge（stable、beta、dev、canary），Brave（stable、beta），ego-lite，Electron，云浏览器，以及任何已运行的 Chromium 端点
+> - **扩展中继** —— Chrome 与 Edge（stable、beta、dev、canary）
+>
+> 流程只写一次；换浏览器只是一个参数。
 
 ### ✨ 核心能力
 
-* 🤖 **Agent Browser** — 通过 Rust CLI、MCP 与 Agent 后端，让 AI Agent 和人类都能驱动真实浏览器：导航、点击、填写、快照、批处理与循环。
+* 🤖 **Agent Browser —— 一个 Agent，所有浏览器** —— AI Agent 与人类通过同一套 CLI、同一个 MCP 接口、同一个 Agent 后端驱动真实浏览器：导航、点击、填写、快照、爬取与循环。上面每一种浏览器，不论是 Browser4 托管启动还是 attach 接入，都暴露完全相同的工具集。
 * 🧬 **零 Token 提取** — 用 X-SQL + CSS 选择器从实时页面或存储的 HTML 快照中确定性提取；WebMiner 机器学习聚类把 HTML 语料整理成电子表格与报告视图，全程不消耗 LLM Token。
 * 🧠 **混合智能** — 融合 LLM 提取、ML 聚类、X-SQL 与渐进式经验库，复用已习得的选择器与障碍处理经验。
 * ⚡ **高性能架构** — 协程安全、CDP 原生，面向单机每天 10 万～20 万复杂网页访问设计，可经 swarm/crawl 横向扩展。
@@ -330,12 +339,17 @@ browser4-cli pdf --filename page.pdf
 | Aliyun Qwen | `OPENAI_API_KEY`, `OPENAI_MODEL_NAME`, `OPENAI_BASE_URL` |
 
 ```bash
+# Linux / macOS
 export DEEPSEEK_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx
+
+# Windows PowerShell
+$env:DEEPSEEK_API_KEY = "sk-xxxxxxxxxxxxxxxxxxxxxxxx"
 ```
 
 > 只配置**一个**提供商。当存在多个提供商 key 时，按 Browser4 自己的提供商顺序先命中的那个生效——
 > 该顺序声明在 `browser4-core/browser4-resources/src/main/resources/config/llm/providers.json`，
 > 因此残留的 `DEEPSEEK_API_KEY` 会静默压过 `OPENAI_*`，而 `OPENAI_API_KEY` 会压过 `GROQ_API_KEY`。
+> 内置的 21 家提供商均可使用，完整目录见 [提供商列表](docs/config.md#providers)。
 > `browser4-cli doctor` 会显示最终生效的 key（`Selected key`）和后端实际请求的模型
 > （`Active model`）。详见 [LLM 配置](docs/config.md#which-provider-is-used)。
 
@@ -351,7 +365,7 @@ export DEEPSEEK_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx
 | 键盘与鼠标 | `keydown`、`keyup`、`mousemove`、`mousedown`、`mouseup`、`mousewheel`、`scroll` |
 | 检查与提取 | `get`、`eval`、`console`、`cdp`、`screenshot`、`pdf`、`htmlsnapshot`、`generate locator`、`resize`、`dialog accept`、`dialog dismiss` |
 | 标签页与存储 | `tab list`、`tab new`、`tab close`、`tab select`、`state save`、`state load`、`cookie`、`localstorage`、`sessionstorage`、`webdb` |
-| AI（需要 LLM key） | `extract`、`summarize`、`chat`、`chat result`、`agent run`、`agent status`、`agent result`、`agent list` |
+| AI（需要 LLM key） | `extract`、`summarize`、`chat`、`chat result`、`agent run`、`agent status`、`agent answer`、`agent result`、`agent list` |
 | 规模化自动化 | `loop`、`swarm`、`crawl`、`webminer` |
 | 网络 | `network requests`、`network request`、`network har`、`network route`、`network unroute` |
 | 插件、工具与 skills | `plugin`、`tool list`、`tool call`、`skills`、`skill-*` |
@@ -417,7 +431,11 @@ export BROWSER4_CLI_NAVIGATION_TIMEOUT_SECS=300
 
 2. **配置你的 LLM API key**
 
-   > 编辑 [application.properties](application.properties) 并添加 API key，或者通过环境变量配置。支持的提供商和变量名见上文 [LLM 配置](#llm-配置)。
+   > 把 key 放进启动后端进程的环境变量中，或写入后端会读取的配置文件。源码 checkout 可直接使用
+   > 项目根目录的 [application.properties](application.properties)；安装版 CLI 应使用
+   > `~/.browser4/config/conf-enabled/application-private.properties` —— `browser4-cli doctor --fix`
+   > 会在该位置生成一份全部注释掉的模板。后端只在启动时读取一次配置，改完文件需重启后端。
+   > 支持的提供商和变量名见上文 [LLM 配置](#llm-配置)。
 
 3. **构建项目**
    ```shell

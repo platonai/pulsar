@@ -1,5 +1,6 @@
 package ai.platon.pulsar.skeleton.common.options
 
+import ai.platon.browser4.common.B4Constants.BROWSER_CHANNEL
 import ai.platon.pulsar.api.InteractSettings
 import ai.platon.pulsar.common.DateTimes
 import ai.platon.pulsar.common.Priority13
@@ -657,6 +658,23 @@ open class LoadOptions(
     @Parameter(names = ["-v", "-version", "--version"], description = "The load option version")
     var version = "20260606"
 
+    /**
+     * The browser channel a URL discovered by a crawl must be fetched with.
+     *
+     * A discovered URL is fetched by the shared task loop, not by the session that
+     * discovered it, so the channel cannot ride on the submitting session's
+     * config. Without this marker the loop would fetch the page with the server's
+     * default channel, and a crawl driven by another engine (moli, …) would
+     * silently continue on Chrome. [parse] copies the value into [conf]
+     * (`browser.channel`), which is exactly what
+     * `ChannelAwareBrowserFetcher` reads to route the page.
+     */
+    @Parameter(
+        names = ["-channel", "--channel"],
+        description = "Fetch this URL through the named browser channel instead of the server default."
+    )
+    var channel = ""
+
     @Parameter(
         names = ["-incognito", "--incognito"],
         description = "Incognito mode. Deprecated."
@@ -761,6 +779,16 @@ open class LoadOptions(
             // fix out link parsing (remove surrounding symbols)
             outLinkSelector = correctOutLinkSelector() ?: ""
             outLinkPattern = correctOutLinkPattern() ?: ".+"
+            // carry the per-URL channel into the load config, where the fetch layer
+            // (`ChannelAwareBrowserFetcher`) reads it; the config is a per-load copy,
+            // so this never changes the session's own channel.  The crawl path quotes
+            // the value (`-channel "moli"` for aliases that contain spaces) and
+            // JCommander keeps the quotes, so trim them like the out-link options —
+            // otherwise the channel is looked up as `"moli"` and rejected as unknown.
+            channel = channel.trim().trim('"').trim('\'')
+            if (channel.isNotEmpty()) {
+                conf.set(BROWSER_CHANNEL, channel)
+            }
         }
         return b
     }
@@ -1144,6 +1172,9 @@ open class LoadOptions(
             option("version", arrayOf("-v", "-version", "--version"),
                 description = "The load option version",
                 get = { it.version }, set = { o, v -> o.version = v }),
+            option("channel", arrayOf("-channel", "--channel"),
+                description = "Fetch this URL through the named browser channel instead of the server default.",
+                get = { it.channel }, set = { o, v -> o.channel = v }),
 
             // --- Instant options ---
             option("taskTime", arrayOf("-taskTime", "--task-time"),

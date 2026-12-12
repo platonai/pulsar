@@ -2,6 +2,8 @@ package ai.platon.pulsar.agentic.tools.builtin
 
 import ai.platon.pulsar.agentic.model.ToolSpec
 import ai.platon.pulsar.agentic.tools.AgentToolManager
+import ai.platon.pulsar.agentic.tools.QuestionState
+import ai.platon.pulsar.agentic.tools.UserQuestions
 import ai.platon.pulsar.common.serialize.json.pulsarObjectMapper
 import ai.platon.pulsar.common.getLogger
 import com.fasterxml.jackson.module.kotlin.readValue
@@ -72,6 +74,35 @@ class SystemToolExecutor(
                 "deletedFiles: list of files deleted; problems: unresolved issues; " +
                 "nextSuggestions: up to 3 concrete follow-up tasks a user would plausibly " +
                 "want next (an imperative task description, not a status remark)."
+        )
+        toolSpec["askUser"] = ToolSpec(
+            domain = domain,
+            method = "askUser",
+            arguments = listOf(
+                ToolSpec.Arg(
+                    "question", "String", null,
+                    "The question to ask the operator. Ask only when the answer changes what " +
+                        "you do next and cannot be derived from the workspace or the web.",
+                ),
+                ToolSpec.Arg(
+                    "options", "List<String>?", "null",
+                    "Allowed choices for a multiple-choice question. Omit for a free-text question.",
+                ),
+                ToolSpec.Arg(
+                    "allowFreeText", "Boolean", "true",
+                    "Whether an answer other than `options` is accepted.",
+                ),
+                ToolSpec.Arg(
+                    "timeoutSeconds", "Int?", "null",
+                    "How long to wait before returning `not answered: timeout`; omit to use " +
+                        "the backend default (browser4.agent.askUser.defaultTimeoutSeconds).",
+                ),
+            ),
+            returnType = "String",
+            description = "Ask the operator a question and block until they answer. Returns " +
+                "`answered: <text>`, or `not answered: timeout` / `not answered: task cancelled` " +
+                "when nobody answers — an unanswered question is not a task failure. Only one " +
+                "question may be pending per task.",
         )
     }
 
@@ -310,6 +341,60 @@ class SystemToolExecutor(
     }
 
     /**
+     * Ask the operator a question and block until it is answered, expires, or the task ends.
+     *
+     * The queue is per task ([UserQuestions]) and belongs to the runner, so `askUser` outside
+     * a task (a direct MCP call) answers `not answered: no active task` instead of hanging.
+     * An unanswered question is deliberately NOT an exception: the model gets a tool result
+     * it can report and continue from, so a timeout never turns a task into a failure.
+     *
+     * @param question the question, must not be blank
+     * @param options allowed choices for a multiple-choice question
+     * @param allowFreeText whether an answer other than `options` is accepted
+     * @param timeoutSeconds deadline in seconds; `null` uses
+     *   `browser4.agent.askUser.defaultTimeoutSeconds`
+     * @return `answered: <text>` or `not answered: <reason>`
+     */
+    suspend fun askUser(
+        question: String,
+        options: List<String>? = null,
+        allowFreeText: Boolean = true,
+        timeoutSeconds: Int? = null,
+    ): String {
+        val config = agentToolManager.session.sessionConfig
+        val enabled = runCatching { config.getBoolean(ASK_USER_ENABLED_KEY, true) }.getOrDefault(true)
+        if (!enabled) return "rejected: askUser is disabled"
+
+        val questions = agentToolManager.userQuestions
+            ?: return "not answered: no active task"
+        val timeout = timeoutSeconds
+            ?: runCatching { config.getInt(ASK_USER_DEFAULT_TIMEOUT_KEY, ASK_USER_DEFAULT_TIMEOUT_SECONDS) }
+                .getOrDefault(ASK_USER_DEFAULT_TIMEOUT_SECONDS)
+
+        val result = try {
+            questions.ask(
+                question = question,
+                options = options.orEmpty(),
+                allowFreeText = allowFreeText,
+                timeoutSeconds = timeout,
+            )
+        } catch (e: IllegalStateException) {
+            if (e.message == UserQuestions.ALREADY_PENDING) {
+                return "rejected: a question is already pending"
+            }
+            throw e
+        }
+
+        return when (result.state) {
+            QuestionState.ANSWERED -> "answered: ${result.answer.orEmpty()}"
+            QuestionState.EXPIRED -> "not answered: ${result.reason ?: UserQuestions.REASON_TIMEOUT}"
+            QuestionState.CANCELLED ->
+                "not answered: ${result.reason ?: UserQuestions.REASON_TASK_CANCELLED}"
+            QuestionState.PENDING -> "not answered: pending"
+        }
+    }
+
+    /**
      * Execute system.* expressions with named args.
      */
     @Suppress("UNUSED_PARAMETER")
@@ -352,6 +437,21 @@ class SystemToolExecutor(
                     nextSuggestions = stringListArg(args["nextSuggestions"]),
                 )
             }
+            "askUser" -> {
+                validateArgs(
+                    args,
+                    allowed = setOf("question", "options", "allowFreeText", "timeoutSeconds"),
+                    required = setOf("question"), functionName
+                )
+                val question = (args["question"] as? String)?.trim().orEmpty()
+                require(question.isNotEmpty()) { "question must not be blank" }
+                askUser(
+                    question = question,
+                    options = stringListArg(args["options"]),
+                    allowFreeText = boolArg(args["allowFreeText"]) ?: true,
+                    timeoutSeconds = intArg(args["timeoutSeconds"]),
+                )
+            }
 
             else -> throw IllegalArgumentException("Unsupported system method: $functionName(${args.keys})")
         }
@@ -368,6 +468,14 @@ class SystemToolExecutor(
         null -> null
         is Number -> value.toInt()
         is String -> value.trim().toIntOrNull()
+        else -> null
+    }
+
+    /** Optional boolean tool argument; a blank/absent value means "not supplied". */
+    private fun boolArg(value: Any?): Boolean? = when (value) {
+        null -> null
+        is Boolean -> value
+        is String -> value.trim().toBooleanStrictOrNull()
         else -> null
     }
 
@@ -389,6 +497,15 @@ class SystemToolExecutor(
 
         /** The document whose no-offset form is the reference map. */
         private const val PRIMARY_SKILL_DOC = "SKILL.md"
+
+        /** `system.askUser` switch (`browser4.agent.askUser.enabled`). */
+        const val ASK_USER_ENABLED_KEY = "browser4.agent.askUser.enabled"
+
+        /** How long an unanswered question waits by default. */
+        const val ASK_USER_DEFAULT_TIMEOUT_KEY = "browser4.agent.askUser.defaultTimeoutSeconds"
+
+        /** Fallback default when the backend does not configure one. */
+        const val ASK_USER_DEFAULT_TIMEOUT_SECONDS = 300
 
         /** `## Section` / `### Subsection` headings (ATX style, no indentation). */
         private val SECTION_HEADING = Regex("""^(#{1,4})\s+(.*)$""")

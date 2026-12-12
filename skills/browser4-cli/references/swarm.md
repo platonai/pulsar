@@ -22,6 +22,13 @@ browser4-cli swarm close                  # release resources (or use close)
 
 Use **swarm** when you need parallel execution across multiple browser contexts for high throughput. Prefer **crawl** for simpler sequential multi-page workflows with built-in link discovery. Prefer **loop** for repeated monitoring at intervals.
 
+**Engine choice:** `lightpanda` and `moli` are Browser4's lightweight collection engines, intended
+for large-scale `crawl` / `swarm` data acquisition. No Chromium/V8 footprint, single-binary
+deployment and fast startup buy more pages per host and a lower cost per page; keep Chrome for
+compatibility checks or interactive work. For `moli`, scale out with one process per worker rather
+than more tabs on one process — see the concurrency note below. `lightpanda` declares no
+`maxConcurrentPages` ceiling.
+
 ## How It Works
 
 A swarm session manages multiple isolated browser contexts running in parallel. Each context has its own profile/cookie jar and can open tabs, load pages, and execute X-SQL queries independently. Jobs are enqueued and distributed across contexts automatically.
@@ -77,9 +84,14 @@ browser4-cli swarm create [--profile-mode SEQUENTIAL|TEMPORARY] [--max-open-tabs
 > (moli: 1) caps the session's `--max-open-tabs` / `--max-browser-contexts`, and the backend
 > logs a WARN naming the reduction (`maxOpenTabs 6 -> 1`). Pages on that engine are also
 > **serialized at the fetcher**, so a multi-page batch cannot land two pages on a single-tab
-> engine: a 2-page batch runs back-to-back (~30 s + ~30 s), not in parallel. moli answers a
-> heavy page with an empty 200 above one concurrent load, so asking for more is not a throughput
-> win (issue #664).
+> engine: a 2-page batch runs back-to-back (~30 s + ~30 s), not in parallel. This is not a
+> Browser4 misjudgement: Moli's team confirmed in issue #664 that one process handles one
+> active page, and that real parallelism requires one process per worker. The clamp plus the
+> fetcher gate already prevent the empty-200 pages seen in the original report. `swarm create`
+> prints the **effective** values it actually got — `contexts=1, max-tabs=1` for a 6×2 request
+> on moli — and adds an `Effective concurrency: …` line explaining the clamp (`--json` carries
+> `effective_max_open_tabs` / `effective_max_browser_contexts`). Plan batch timeouts for the
+> effective limit, not the requested one.
 
 
 The session persists until `browser4-cli swarm close` or `close`.
@@ -130,6 +142,13 @@ afterwards — no need to remember individual task uuids.
 > `--wait` reports the batch id in its summary.
 
 > **Important:** Without `--sql`, `swarm submit` only fetches and loads the page — no data columns are extracted. The `resultSet` contains a single `url` row per submitted URL (a fetch-confirmation marker), and `pageContentBytes` confirms the page content was fetched. For structured data extraction, use `swarm query --sql @query.sql` instead.
+
+> **Empty extraction is a failed job:** a `--sql` query that returns rows but whose every
+> extracted field is empty (the selectors matched nothing) ends the task as failed —
+> `status 417`, `The X-SQL extracted no data: every field is empty for '<url>'` — the same rule
+> `crawl` applies, so `--wait` exits `6` instead of reporting an empty batch as success. A row
+> with at least one non-empty field still succeeds, and a query that legitimately returns no
+> rows is not an extraction failure.
 
 > **Tip:** Use `--wait` to avoid manual polling for short-lived jobs. The CLI prints a progress summary when all jobs reach a terminal state.
 
@@ -360,7 +379,8 @@ Also accessible via: `close`, `close all`, or `kill all`. The swarm session is i
 | `--sql <query>` | `swarm query` | X-SQL query template; `@file` reads from file |
 | `--seed-file <file>` | `swarm query` / `swarm submit` | Read target URLs from a file |
 | `--refresh` | `swarm query` | Re-fetch pages instead of reusing the cache |
-| `--wait` | `swarm query` | Block until all submitted jobs complete |
+| `--wait` | `swarm query` / `swarm submit` | Block until all submitted jobs complete |
+| `--wait-timeout <secs>` | `swarm query` / `swarm submit` | Max seconds to block with `--wait` (default: 300). Jobs keep running server-side after a timeout |
 
 ## Task Lifecycle States
 

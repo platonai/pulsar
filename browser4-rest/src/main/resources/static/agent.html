@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src http: https:; img-src data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src http: https:; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'">
 <meta name="description" content="Browser4：在浏览器里提交 agent 任务、实时看每一步、插话、停止、读结果。" data-i18n-content="page.description">
 <title data-i18n="page.title">Browser4 · agent run -i 的网页版</title>
 <script src="./agent.js"></script>
@@ -194,41 +194,31 @@
           <span class="ex-hint" data-i18n="examples.hint">试试这些：</span>
           <div class="examples-scroll-wrap">
             <div class="examples-track">
-          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://news.ycombinator.com，把首页前 5 条新闻的标题、作者和分数列出来，用 Markdown 表格展示。" data-i18n="examples.hn_digest">📰 HN 每日精选</button>
-          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://www.bing.com，搜索 “Browser4 自动化”，把前 3 条结果的标题、摘要和链接告诉我。" data-i18n="examples.search">🔍 搜索查询</button>
-          <button class="ex ex-form" type="button" data-category="form" data-task="打开 https://www.saucedemo.com，用 standard_user / secret_sauce 登录，把前两件商品加入购物车，最后告诉我购物车里有什么。" data-i18n="examples.shop">🛒 SauceDemo 购物流程</button>
-          <button class="ex ex-sql" type="button" data-category="sql" data-task="打开 https://news.ycombinator.com，把所有 a 标签的 href 和文字用 JSON 数组格式导出。" data-i18n="examples.structured">📊 结构化提取</button>
-          <button class="ex ex-file" type="button" data-category="file" data-task='打开 https://news.ycombinator.com，把首页前 10 条新闻转成 Markdown 写到本地 hn_digest.md。' data-i18n="examples.file">💾 写本地文件</button>
-          <button class="ex ex-compare" type="button" data-category="compare" data-task="打开 https://gitee.com/platon.AI/Browser4 和 https://gitee.com/mirrors/Playwright，比较两个仓库的最新 release、star 数、最近一次 commit，用表格展示。" data-i18n="examples.compare">⚖️ 竞品对比</button>
-          <button class="ex ex-data" type="button" data-category="data" data-task="打开 https://news.ycombinator.com，对首页截一张完整长图，保存到 hn_home.png，然后用一句话总结今日热点。" data-i18n="examples.screenshot">📸 截图 + 总结</button>
-          <button class="ex ex-web" type="button" data-category="web" data-task="分别打开 DuckDuckGo 和 Bing 搜索 “AI agent browser automation”，把两站各前 5 条结果的域名列出来，看看哪些网站两边都有。" data-i18n="examples.multisource">🦆 多源交叉搜索</button>
-          <button class="ex ex-sql" type="button" data-category="sql" data-task="打开 https://news.ycombinator.com，用 XPath 抓出所有标题的文字、作者、分数，写成 CSV 文件 hn_top.csv 保存到本地。" data-i18n="examples.csv">🧮 抓成 CSV</button>
-          <button class="ex ex-file" type="button" data-category="file" data-task="打开 https://gitee.com/platon.AI/Browser4，等页面渲染完，把 document.title、浏览器 userAgent、viewport 尺寸和 localStorage 全部条目写成 gitee_env.json。" data-i18n="examples.env_snapshot">🧾 环境快照</button>
-          <button class="ex ex-form" type="button" data-category="form" data-task="打开 https://the-internet.herokuapp.com/javascript_alerts，依次处理 JS Alert、JS Confirm、JS Prompt 三种对话框，告诉我每次处理后页面显示了什么。" data-i18n="examples.dialogs">💬 对话框处理</button>
-          <button class="ex ex-compare" type="button" data-category="compare" data-task="打开 https://baike.baidu.com/item/网页爬虫、https://baike.baidu.com/item/浏览器自动化 和 https://baike.baidu.com/item/Playwright，对比三个技术词条的页面字数和标题差异。" data-i18n="examples.i18n">🌍 多语言页面对比</button>
-          <button class="ex ex-data" type="button" data-category="data" data-task="打开 https://baike.baidu.com/item/浏览器，找到右侧信息框里的主图，只截它本身的图片保存到 wiki_browser_lead.png。" data-i18n="examples.element_shot">🎯 元素截图</button>
-          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://gitee.com/platon.AI/Browser4，把最近 5 个 release 的版本号、发布日期、下载量，做成 Markdown 表格。" data-i18n="examples.releases">📋 Gitee Releases 汇总</button>
-          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://developer.mozilla.org/en-US/docs/Web/API/Document，滚到页面底部，把所有 h2、h3 标题列出来，并告诉我页面里有多少个 &lt;pre&gt; 代码块。" data-i18n="examples.mdn">📚 MDN 文档阅读</button>
-          <button class="ex ex-file" type="button" data-category="file" data-task="打开 https://gitee.com/platon.AI/Browser4，把当前页面的 outerHTML 写到本地 browser4_repo.html 文件用于离线分析。" data-i18n="examples.download_html">📥 下载页面源码</button>
-          <button class="ex ex-form" type="button" data-category="form" data-task="打开 https://github.com/platonai/Browser4，等页面完全加载后，找到页面右上方的 Star 按钮，点击它为 Browser4 仓库点星，然后告诉我当前的 Star 数。" data-i18n="examples.github_star">⭐ GitHub 点赞 Browser4</button>
+          <button class="ex ex-sql" type="button" data-category="sql" data-task="打开 https://books.toscrape.com/，把每本书的价格转成数字，挑出 £40 到 £60 之间的书按价格从高到低排列，再分别找出全页最贵和最便宜的 3 本，最后告诉我这个价位区间有多少本书。" data-i18n="examples.price_filter">📗 按价格筛选商品</button>
+          <button class="ex ex-sql" type="button" data-category="sql" data-task="打开 https://scrapeme.live/shop/，统计左侧每个品类各有多少个链接条目，再把商品按 20 以下、20 到 40、40 到 60、60 以上四个价位统计数量，告诉我哪个品类链接最多、哪个价位商品最密集。" data-i18n="examples.price_breakdown">🏷️ 品类与价格分布</button>
+          <button class="ex ex-sql" type="button" data-category="sql" data-task="打开 https://baike.baidu.com/item/财富世界500强，找到前两个表格，把合并单元格的表头还原成完整列名，处理跨行合并造成的空单元格，按列对齐各导出一份 CSV，并告诉我每个表有多少行数据。" data-i18n="examples.table_merge">🏗️ 复杂表格展开</button>
+          <button class="ex ex-form" type="button" data-category="form" data-task="打开 https://quotes.toscrape.com/login，先找出页面里隐藏的校验口令，用 test / test 登录；确认右上角从 Login 变成 Logout 后，打开 https://quotes.toscrape.com/js/ 采集前 5 条名言的正文、作者和标签，用 JSON 返回；最后点 Logout 登出，确认已经退出。" data-i18n="examples.login_session">🔐 登录并保持会话</button>
+          <button class="ex ex-form" type="button" data-category="form" data-task="打开 https://jqueryui.com/slider/，找到页面里的滑块，按住它从左端拖到最右端，然后告诉我滑块现在显示的值（应该是 100）。" data-i18n="examples.slider_drag">🛝 拖动滑块</button>
+          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://the-internet.herokuapp.com/nested_frames，列出页面里所有嵌套的小窗口，逐个读出里面的文字；再打开 https://the-internet.herokuapp.com/iframe，进入内嵌窗口读出大标题，最后说明两个页面的窗口结构差异。" data-i18n="examples.nested_windows">🖼️ 多层内嵌窗口</button>
+          <button class="ex ex-data" type="button" data-category="data" data-task="打开 https://news.ycombinator.com，等页面完全加载后，列出这次打开页面时后台发出的每个请求的方法、网址、状态、类型和大小，按大小取前 5 个，并把完整记录导出到 hn.har。" data-i18n="examples.request_log">🛡️ 页面请求记录</button>
+          <button class="ex ex-data" type="button" data-category="data" data-task="打开 https://news.ycombinator.com，让页面上所有指向外部的链接都改成在新窗口打开，并给它们加一条虚线边框，然后截一张整页长图保存到 hn_links_highlighted.png，告诉我一共改了多少个链接。" data-i18n="examples.page_makeover">⚡ 批量改造页面</button>
+          <button class="ex ex-sql" type="button" data-category="sql" data-task="打开 https://news.ycombinator.com，找出页面的主体内容区域（宽度超过 400、左边距超过 100、文字超过 500 字的那一块），告诉我它的宽度、左边距、文字数量，以及这块区域在页面里怎么描述。" data-i18n="examples.main_content">📐 自动找正文区域</button>
+          <button class="ex ex-compare" type="button" data-category="compare" data-task="分别打开 https://news.ycombinator.com 和 https://github.com/platonai/Browser4，记录两站从开始加载到可以操作、再到完全加载完各花了多久，以及各自请求了多少个文件，对比哪个更快、慢在哪。" data-i18n="examples.load_speed">📊 加载速度对比</button>
+          <button class="ex ex-data" type="button" data-category="data" data-task="打开 https://news.ycombinator.com，给每一条新闻标题所在的行描上黄色边框，然后截一张整页长图保存到 hn_highlighted.png。" data-i18n="examples.highlight_shot">🔍 高亮后截图</button>
+          <button class="ex ex-file" type="button" data-category="file" data-task="打开 https://baike.baidu.com/item/网页爬虫，找到右侧信息框里的主图并下载到 downloads/wiki_images/；再分别打开「浏览器」和「自动化测试」两个词条，把同样位置的主图下载到同一目录，最后告诉我下载了哪些文件。" data-i18n="examples.image_download">📤 图片批量下载</button>
           <!-- 第二遍（无缝循环） -->
-          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://news.ycombinator.com，把首页前 5 条新闻的标题、作者和分数列出来，用 Markdown 表格展示。" data-i18n="examples.hn_digest">📰 HN 每日精选</button>
-          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://www.bing.com，搜索 “Browser4 自动化”，把前 3 条结果的标题、摘要和链接告诉我。" data-i18n="examples.search">🔍 搜索查询</button>
-          <button class="ex ex-form" type="button" data-category="form" data-task="打开 https://www.saucedemo.com，用 standard_user / secret_sauce 登录，把前两件商品加入购物车，最后告诉我购物车里有什么。" data-i18n="examples.shop">🛒 SauceDemo 购物流程</button>
-          <button class="ex ex-sql" type="button" data-category="sql" data-task="打开 https://news.ycombinator.com，把所有 a 标签的 href 和文字用 JSON 数组格式导出。" data-i18n="examples.structured">📊 结构化提取</button>
-          <button class="ex ex-file" type="button" data-category="file" data-task='打开 https://news.ycombinator.com，把首页前 10 条新闻转成 Markdown 写到本地 hn_digest.md。' data-i18n="examples.file">💾 写本地文件</button>
-          <button class="ex ex-compare" type="button" data-category="compare" data-task="打开 https://gitee.com/platon.AI/Browser4 和 https://gitee.com/mirrors/Playwright，比较两个仓库的最新 release、star 数、最近一次 commit，用表格展示。" data-i18n="examples.compare">⚖️ 竞品对比</button>
-          <button class="ex ex-data" type="button" data-category="data" data-task="打开 https://news.ycombinator.com，对首页截一张完整长图，保存到 hn_home.png，然后用一句话总结今日热点。" data-i18n="examples.screenshot">📸 截图 + 总结</button>
-          <button class="ex ex-web" type="button" data-category="web" data-task="分别打开 DuckDuckGo 和 Bing 搜索 “AI agent browser automation”，把两站各前 5 条结果的域名列出来，看看哪些网站两边都有。" data-i18n="examples.multisource">🦆 多源交叉搜索</button>
-          <button class="ex ex-sql" type="button" data-category="sql" data-task="打开 https://news.ycombinator.com，用 XPath 抓出所有标题的文字、作者、分数，写成 CSV 文件 hn_top.csv 保存到本地。" data-i18n="examples.csv">🧮 抓成 CSV</button>
-          <button class="ex ex-file" type="button" data-category="file" data-task="打开 https://gitee.com/platon.AI/Browser4，等页面渲染完，把 document.title、浏览器 userAgent、viewport 尺寸和 localStorage 全部条目写成 gitee_env.json。" data-i18n="examples.env_snapshot">🧾 环境快照</button>
-          <button class="ex ex-form" type="button" data-category="form" data-task="打开 https://the-internet.herokuapp.com/javascript_alerts，依次处理 JS Alert、JS Confirm、JS Prompt 三种对话框，告诉我每次处理后页面显示了什么。" data-i18n="examples.dialogs">💬 对话框处理</button>
-          <button class="ex ex-compare" type="button" data-category="compare" data-task="打开 https://baike.baidu.com/item/网页爬虫、https://baike.baidu.com/item/浏览器自动化 和 https://baike.baidu.com/item/Playwright，对比三个技术词条的页面字数和标题差异。" data-i18n="examples.i18n">🌍 多语言页面对比</button>
-          <button class="ex ex-data" type="button" data-category="data" data-task="打开 https://baike.baidu.com/item/浏览器，找到右侧信息框里的主图，只截它本身的图片保存到 wiki_browser_lead.png。" data-i18n="examples.element_shot">🎯 元素截图</button>
-          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://gitee.com/platon.AI/Browser4，把最近 5 个 release 的版本号、发布日期、下载量，做成 Markdown 表格。" data-i18n="examples.releases">📋 Gitee Releases 汇总</button>
-          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://developer.mozilla.org/en-US/docs/Web/API/Document，滚到页面底部，把所有 h2、h3 标题列出来，并告诉我页面里有多少个 &lt;pre&gt; 代码块。" data-i18n="examples.mdn">📚 MDN 文档阅读</button>
-          <button class="ex ex-file" type="button" data-category="file" data-task="打开 https://gitee.com/platon.AI/Browser4，把当前页面的 outerHTML 写到本地 browser4_repo.html 文件用于离线分析。" data-i18n="examples.download_html">📥 下载页面源码</button>
-          <button class="ex ex-form" type="button" data-category="form" data-task="打开 https://github.com/platonai/Browser4，等页面完全加载后，找到页面右上方的 Star 按钮，点击它为 Browser4 仓库点星，然后告诉我当前的 Star 数。" data-i18n="examples.github_star">⭐ GitHub 点赞 Browser4</button>
+          <button class="ex ex-sql" type="button" data-category="sql" data-task="打开 https://books.toscrape.com/，把每本书的价格转成数字，挑出 £40 到 £60 之间的书按价格从高到低排列，再分别找出全页最贵和最便宜的 3 本，最后告诉我这个价位区间有多少本书。" data-i18n="examples.price_filter">📗 按价格筛选商品</button>
+          <button class="ex ex-sql" type="button" data-category="sql" data-task="打开 https://scrapeme.live/shop/，统计左侧每个品类各有多少个链接条目，再把商品按 20 以下、20 到 40、40 到 60、60 以上四个价位统计数量，告诉我哪个品类链接最多、哪个价位商品最密集。" data-i18n="examples.price_breakdown">🏷️ 品类与价格分布</button>
+          <button class="ex ex-sql" type="button" data-category="sql" data-task="打开 https://baike.baidu.com/item/财富世界500强，找到前两个表格，把合并单元格的表头还原成完整列名，处理跨行合并造成的空单元格，按列对齐各导出一份 CSV，并告诉我每个表有多少行数据。" data-i18n="examples.table_merge">🏗️ 复杂表格展开</button>
+          <button class="ex ex-form" type="button" data-category="form" data-task="打开 https://quotes.toscrape.com/login，先找出页面里隐藏的校验口令，用 test / test 登录；确认右上角从 Login 变成 Logout 后，打开 https://quotes.toscrape.com/js/ 采集前 5 条名言的正文、作者和标签，用 JSON 返回；最后点 Logout 登出，确认已经退出。" data-i18n="examples.login_session">🔐 登录并保持会话</button>
+          <button class="ex ex-form" type="button" data-category="form" data-task="打开 https://jqueryui.com/slider/，找到页面里的滑块，按住它从左端拖到最右端，然后告诉我滑块现在显示的值（应该是 100）。" data-i18n="examples.slider_drag">🛝 拖动滑块</button>
+          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://the-internet.herokuapp.com/nested_frames，列出页面里所有嵌套的小窗口，逐个读出里面的文字；再打开 https://the-internet.herokuapp.com/iframe，进入内嵌窗口读出大标题，最后说明两个页面的窗口结构差异。" data-i18n="examples.nested_windows">🖼️ 多层内嵌窗口</button>
+          <button class="ex ex-data" type="button" data-category="data" data-task="打开 https://news.ycombinator.com，等页面完全加载后，列出这次打开页面时后台发出的每个请求的方法、网址、状态、类型和大小，按大小取前 5 个，并把完整记录导出到 hn.har。" data-i18n="examples.request_log">🛡️ 页面请求记录</button>
+          <button class="ex ex-data" type="button" data-category="data" data-task="打开 https://news.ycombinator.com，让页面上所有指向外部的链接都改成在新窗口打开，并给它们加一条虚线边框，然后截一张整页长图保存到 hn_links_highlighted.png，告诉我一共改了多少个链接。" data-i18n="examples.page_makeover">⚡ 批量改造页面</button>
+          <button class="ex ex-sql" type="button" data-category="sql" data-task="打开 https://news.ycombinator.com，找出页面的主体内容区域（宽度超过 400、左边距超过 100、文字超过 500 字的那一块），告诉我它的宽度、左边距、文字数量，以及这块区域在页面里怎么描述。" data-i18n="examples.main_content">📐 自动找正文区域</button>
+          <button class="ex ex-compare" type="button" data-category="compare" data-task="分别打开 https://news.ycombinator.com 和 https://github.com/platonai/Browser4，记录两站从开始加载到可以操作、再到完全加载完各花了多久，以及各自请求了多少个文件，对比哪个更快、慢在哪。" data-i18n="examples.load_speed">📊 加载速度对比</button>
+          <button class="ex ex-data" type="button" data-category="data" data-task="打开 https://news.ycombinator.com，给每一条新闻标题所在的行描上黄色边框，然后截一张整页长图保存到 hn_highlighted.png。" data-i18n="examples.highlight_shot">🔍 高亮后截图</button>
+          <button class="ex ex-file" type="button" data-category="file" data-task="打开 https://baike.baidu.com/item/网页爬虫，找到右侧信息框里的主图并下载到 downloads/wiki_images/；再分别打开「浏览器」和「自动化测试」两个词条，把同样位置的主图下载到同一目录，最后告诉我下载了哪些文件。" data-i18n="examples.image_download">📤 图片批量下载</button>
             </div>
           </div>
         </div>
@@ -296,6 +286,16 @@
         </select>
       </div>
     </label>
+  </div>
+  <div class="settings-links">
+    <a id="linkSystemConfig" class="btn small ghost" href="./config.html" target="_blank" rel="noopener">
+      <span data-i18n="settings.system_config">🛠 系统配置</span>
+    </a>
+    <span class="hint" data-i18n="settings.system_config_hint">运行时配置覆盖与系统信息</span>
+    <a id="linkSkills" class="btn small ghost" href="./skills.html" target="_blank" rel="noopener">
+      <span data-i18n="settings.skills">🧩 技能管理</span>
+    </a>
+    <span class="hint" data-i18n="settings.skills_hint">已注册技能与自动生成的草稿</span>
   </div>
 </dialog>
 

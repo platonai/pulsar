@@ -4,10 +4,12 @@ import ai.platon.pulsar.api.AbstractBrowser
 import ai.platon.pulsar.api.AbstractWebDriver
 import ai.platon.pulsar.api.BrowserId
 import ai.platon.pulsar.api.BrowserManager
+import ai.platon.pulsar.api.model.BrowserLaunchException
 import ai.platon.pulsar.api.model.BrowserSettings
 import ai.platon.pulsar.common.config.ImmutableConfig
 import ai.platon.pulsar.common.config.VolatileConfig
 import ai.platon.pulsar.persist.WebPage
+import ai.platon.pulsar.protocol.browser.emulator.BrowserLaunchExhaustedException
 import ai.platon.pulsar.protocol.browser.emulator.WebDriverPoolExhaustedException
 import ai.platon.pulsar.skeleton.common.AppSystemInfo
 import ch.qos.logback.classic.Level
@@ -28,6 +30,8 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
 import org.mockito.kotlin.any
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.times
+import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import org.slf4j.LoggerFactory
 import java.time.Duration
@@ -148,6 +152,43 @@ class LoadingWebDriverPoolTest {
         val elapsed = Duration.ofNanos(System.nanoTime() - start).toMillis()
 
         assertTrue(elapsed < 5_000) { "poll should not wait for the whole timeout, elapsed: $elapsed ms" }
+    }
+
+    @Test
+    @DisplayName("poll stops launching after consecutive launch failures and fails every later task fast")
+    fun testPollLatchesAfterConsecutiveLaunchFailures() {
+        AppSystemInfo.CRITICAL_MEMORY_THRESHOLD_MIB = 1.0
+        val launchFailure = BrowserLaunchException(
+            "Failed to start chrome process, exit code 21",
+            RuntimeException("The profile is still in use")
+        )
+        whenever(browserManager.launch(any(), any())).thenThrow(launchFailure)
+
+        // A transient failure is still retried: only the Nth consecutive one is terminal.
+        repeat(LoadingWebDriverPool.MAX_CONSECUTIVE_LAUNCH_FAILURES - 1) {
+            assertThrows(BrowserLaunchException::class.java) {
+                pool.poll(0, VolatileConfig.UNSAFE, 5, TimeUnit.SECONDS)
+            }
+        }
+
+        assertThrows(BrowserLaunchExhaustedException::class.java) {
+            pool.poll(0, VolatileConfig.UNSAFE, 5, TimeUnit.SECONDS)
+        }
+
+        // The latch is what makes the crawl fail fast: the next task must not wait for
+        // another launch attempt (or its timeout), and the launch error must survive.
+        val start = System.nanoTime()
+        val latched = assertThrows(BrowserLaunchExhaustedException::class.java) {
+            pool.poll(0, VolatileConfig.UNSAFE, 30, TimeUnit.SECONDS)
+        }
+        val elapsed = Duration.ofNanos(System.nanoTime() - start).toMillis()
+
+        assertTrue(elapsed < 2_000) { "a latched pool must fail immediately, elapsed: $elapsed ms" }
+        assertTrue(
+            latched.message.orEmpty().contains("exit code 21"),
+            "the terminal failure must carry the launch error: ${latched.message}"
+        )
+        verify(browserManager, times(LoadingWebDriverPool.MAX_CONSECUTIVE_LAUNCH_FAILURES)).launch(any(), any())
     }
 
     // ------------------------------------------------------------------

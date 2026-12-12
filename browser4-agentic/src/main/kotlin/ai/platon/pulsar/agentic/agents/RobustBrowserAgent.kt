@@ -12,13 +12,9 @@ import ai.platon.pulsar.agentic.inference.TokenBudgetExceededException
 import ai.platon.pulsar.agentic.inference.chat.*
 import ai.platon.pulsar.agentic.inference.detail.*
 import ai.platon.pulsar.agentic.memory.AgentMemory
-import ai.platon.pulsar.agentic.memory.MemoryConfig
+import ai.platon.pulsar.agentic.memory.AgentMemoryProviders
 import ai.platon.pulsar.agentic.memory.MemoryScope
-import ai.platon.pulsar.agentic.memory.MemoryToolExecutor
-import ai.platon.pulsar.agentic.memory.MemoryToolTarget
 import ai.platon.pulsar.agentic.memory.Sanitizer
-import ai.platon.pulsar.agentic.memory.external.ExternalMemoryConfig
-import ai.platon.pulsar.agentic.memory.external.MemoryExternalToolExecutor
 import ai.platon.pulsar.agentic.model.*
 import ai.platon.pulsar.agentic.tools.CustomToolRegistry
 import ai.platon.pulsar.agentic.tools.builtin.CHANNEL_ENVIRONMENT_HARD_TIMEOUT_MS
@@ -152,8 +148,8 @@ private val CLI_CORE_DOMAINS = setOf("b4", "system", "memory")
  * the prompt had just told it to use.
  */
 private val CLI_CORE_CODING_METHODS = setOf(
-    "shell", "shellOutput", "shellStatus",
-    "read", "readLines", "readFiles", "write", "append", "replace", "insertAfter", "editLines", "delete", "mkdir",
+    "shell", "shellOutput", "shellStatus", "shellKill", "shellWait",
+    "read", "readLines", "readFiles", "write", "replace", "insertAfter", "editLines", "delete", "mkdir",
     "listDir", "glob", "grep", "stat", "diff", "changeSummary",
     "validate", "verify", "mvnBuild", "diagnostics", "workspaceRoot", "devTask",
 )
@@ -190,7 +186,7 @@ private val CLI_CORE_CODING_METHODS = setOf(
  */
 private val CLI_BROWSING_CODING_METHODS = setOf(
     "shell",
-    "read", "readLines", "write", "append", "replace",
+    "read", "readLines", "write", "replace",
     "listDir", "glob", "grep",
     "stat", "mkdir", "delete",
     "diff", "changeSummary", "workspaceRoot",
@@ -874,42 +870,29 @@ open class RobustBrowserAgent(
      * Generic agent memory (design: robust-browser-agent-memory-system-design.md):
      * L0 event log + query + scratchpad + run-start recall, wired into the CLI
      * engine loop below. Lazy: agents that never run the CLI loop pay nothing.
+     *
+     * The backend comes from [AgentMemoryProviders] — the `browser4-memory`
+     * plugin supplies it; without the plugin this is a no-op backend and the
+     * engine simply runs without memory.
      */
     internal val agentMemory: AgentMemory by lazy {
-        val memory = AgentMemory(
+        val memory = AgentMemoryProviders.create(
             MemoryScope(agentUuid = uuid.toString()),
-            rootDir = agentMemoryRootDirOverride ?: AgentMemory.defaultRootDir(),
+            agentMemoryRootDirOverride ?: AgentMemory.defaultRootDir(),
         )
-        if (MemoryConfig.enabled) {
-            // memory.* tools: the executor is stateless, so one global
-            // registration suffices; per-agent dispatch binds the target.
-            if (CustomToolRegistry.instance.get("memory") == null) {
-                CustomToolRegistry.instance.register(
-                    MemoryToolExecutor(),
-                    MemoryToolExecutor().getToolSpecs().values.toList(),
-                )
-            }
-            agentToolManager.registerCustomTarget("memory", MemoryToolTarget(memory))
-
-            // L2 external memory bridge (M4): wait for the discovery handshake
-            // (bounded), then register the discovered tools so the model can
-            // call them through the normal tool loop.
-            memory.externalBridge?.let { bridge ->
-                val external = ExternalMemoryConfig.fromSystem()
-                runBlocking { bridge.awaitConnected(external.connectTimeoutMs) }
-                if (bridge.getToolSpecs().isNotEmpty()) {
-                    if (CustomToolRegistry.instance.get(external.toolPrefix) == null) {
-                        val executor = MemoryExternalToolExecutor(bridge, external.toolPrefix)
-                        CustomToolRegistry.instance.register(
-                            executor, executor.getToolSpecs().values.toList(),
-                        )
-                    }
-                    agentToolManager.registerCustomTarget(external.toolPrefix, bridge)
-                } else {
-                    logger.warn(
-                        "External memory bridge connected with no tools; registration skipped"
+        if (memory.enabled) {
+            // Tool domains contributed by the backend: `memory` plus any external
+            // MCP domain it bridged. Registration is global per domain (executors
+            // are stateless); the target binds per-agent dispatch.
+            memory.toolContributions.forEach { contribution ->
+                if (CustomToolRegistry.instance.get(contribution.domain) == null) {
+                    val executor = contribution.executor
+                    CustomToolRegistry.instance.register(
+                        executor,
+                        executor.getToolSpecs().values.toList(),
                     )
                 }
+                agentToolManager.registerCustomTarget(contribution.domain, contribution.target)
             }
         }
         memoryInitialized.set(true)
@@ -1773,7 +1756,7 @@ open class RobustBrowserAgent(
                 context.sid, uuid.toString(),
                 "CLI agent stopped without completion: $stopReason", step = turn,
             )
-            agentMemory.consolidator?.schedule(context.sid)
+            agentMemory.scheduleConsolidation(context.sid)
             val actResult = buildFinalActResult(initContext.instruction, context, startTime, stopReason)
             return ResolveResult(context, actResult)
         } catch (e: LlmInferenceTimeoutException) {
@@ -1787,7 +1770,7 @@ open class RobustBrowserAgent(
                 context.sid, uuid.toString(),
                 "LLM inference timed out after ${config.llmInferenceTimeoutMs}ms", step = context.step,
             )
-            agentMemory.consolidator?.schedule(context.sid)
+            agentMemory.scheduleConsolidation(context.sid)
             return ResolveResult(context, ActResultHelper.failed(e, initContext.instruction))
         } catch (e: CancellationException) {
             // User cancellation or the overall resolve timeout — propagate so
@@ -1807,12 +1790,12 @@ open class RobustBrowserAgent(
                 context.sid, uuid.toString(),
                 e.message ?: "token budget exceeded", step = context.step,
             )
-            agentMemory.consolidator?.schedule(context.sid)
+            agentMemory.scheduleConsolidation(context.sid)
             throw e
         } catch (e: Exception) {
             // Failure memory event (user cancellation is deliberately excluded).
             agentMemory.sink.failed(context.sid, uuid.toString(), e.message ?: e.javaClass.simpleName)
-            agentMemory.consolidator?.schedule(context.sid)
+            agentMemory.scheduleConsolidation(context.sid)
             throw handleResolutionFailure(e, context, startTime)
         } finally {
             // The goal belonged to this run: a later task starts with its own. Without
@@ -1839,9 +1822,10 @@ open class RobustBrowserAgent(
      * Register the `goal` domain once and bind THIS run's state to it.
      *
      * The executor is stateless (one registration suffices process-wide); the target
-     * carries the per-agent [GoalState], exactly like `memory`'s
-     * [ai.platon.pulsar.agentic.memory.MemoryToolTarget]. The registration must happen
-     * before the first round, because the tool loop snapshots the custom registry.
+     * carries the per-agent [GoalState], exactly like the `memory` domain's target
+     * contributed by the memory backend ([ai.platon.pulsar.agentic.memory.AgentMemoryTool.target]). The registration
+     * must happen before the first round, because the tool loop snapshots the custom
+     * registry.
      */
     private fun ensureGoalToolRegistered(state: GoalState) {
         if (CustomToolRegistry.instance.get(GoalToolExecutor.DOMAIN) == null) {
@@ -2189,7 +2173,7 @@ open class RobustBrowserAgent(
                 // Agent memory: every executed tool becomes a ToolExecuted
                 // event (sanitized at the sink boundary).
                 val memory = agentMemory
-                if (MemoryConfig.enabled) {
+                if (memory.enabled) {
                     memory.sink.toolExecuted(
                         memory.currentTaskId ?: "unknown", uuid.toString(), req.name(),
                         req.arguments() ?: "{}",
@@ -2205,7 +2189,7 @@ open class RobustBrowserAgent(
             onToolDecorated = { req, raw, decorated ->
                 cliLoopTracer.logPageView(req, raw, decorated)
                 val memory = agentMemory
-                if (MemoryConfig.enabled) {
+                if (memory.enabled) {
                     val text = decorated.text()
                     val viewType = when {
                         text == raw.text() -> "full"
@@ -2289,7 +2273,7 @@ open class RobustBrowserAgent(
                         ),
                     )
                     val memory = agentMemory
-                    if (MemoryConfig.enabled) {
+                    if (memory.enabled) {
                         memory.sink.roundTimed(
                             memory.currentTaskId ?: "unknown", uuid.toString(),
                             timing.round, timing.calls, timing.modelMs, timing.toolsMs, timing.callbacksMs,
@@ -3056,7 +3040,7 @@ open class RobustBrowserAgent(
         // User preference memory: explicit statements in the summary only
         // (e.g. "以后用中文输出" — no implicit inference).
         agentMemory.applyUserPreferences(completion.summary)
-        agentMemory.consolidator?.schedule(context.sid)
+        agentMemory.scheduleConsolidation(context.sid)
         return ResolveResult(context, ActResultHelper.complete(completion))
     }
 

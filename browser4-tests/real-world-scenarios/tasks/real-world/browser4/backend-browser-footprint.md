@@ -80,6 +80,11 @@ function Get-BrowserFootprint {
      `MCP HTTP server listening`.
 6. `browser4-cli page-info` MUST report `https://example.com/`, proving the
    browser that was counted in step 4 is the session's browser.
+   - `browser4-cli discover --no-recommend` is the client-side listing an external
+     agent uses to pick a channel: its `Browser4 managed sessions` section MUST
+     include the open session, and `Get-BrowserFootprint` MUST still show
+     `BASE_B4 + 1` — discovery is a read-only scan and launches nothing. (With
+     no backend it skips that section instead of failing; here the backend is up.)
 
 ### C. The next command reuses the same backend
 

@@ -1,0 +1,21 @@
+PackageIdentifier: PlatonAI.Browser4
+PackageVersion: 4.17.6
+ManifestType: installer
+ManifestVersion: 1.5.0
+
+Installers:
+  - Architecture: x64
+    InstallerType: inno
+    # InstallerUrl is deterministic: release.yml builds this exact filename
+    # (OutputBaseFilename in Browser4.iss) and attaches it to the v<version> tag.
+    InstallerUrl: https://github.com/platonai/Browser4/releases/download/v4.17.6/Browser4-Setup-4.17.6-x64.exe
+    # Replaced by release.yml's "Stamp winget installer hash" step with the hash
+    # of the actual release binary. The zeros mean "not released yet" -- a
+    # hand-computed hash from a local build will not match and winget-pkgs
+    # moderation rejects it.
+    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+    ProductCode: "{5C4C7D3B-7A41-4E9C-9E82-8A2F0F172C01}"
+    InstallerSwitches:
+      Silent: /SILENT /SUPPRESSMSGBOXES
+      SilentWithProgress: /VERYSILENT
+      Custom: /SP- /NOCANCEL /NORESTART

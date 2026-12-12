@@ -151,6 +151,9 @@ function loadConsole(options = {}) {
   const style = readStyle();
   const scripts = [{ attributes: external.attributes, source }];
 
+  // Record address-bar rewrites: the console stamps the session it resolved into the URL,
+  // so tests need to see what it wrote, not just that it called replaceState.
+  const historyCalls = [];
   const sandbox = {
     console,
     location: {
@@ -167,7 +170,10 @@ function loadConsole(options = {}) {
     document: createDocumentStub(),
     localStorage: createStorage(options.storage),
     sessionStorage: createStorage(),
-    history: { replaceState() {}, pushState() {} },
+    history: {
+      replaceState(state, title, url) { historyCalls.push(url); },
+      pushState(state, title, url) { historyCalls.push(url); },
+    },
     matchMedia: () => ({ matches: false, addEventListener() {}, addListener() {}, removeEventListener() {} }),
     fetch: () => Promise.reject(new Error('network is not available in the logic harness')),
     EventSource: class EventSourceStub {
@@ -201,6 +207,8 @@ function loadConsole(options = {}) {
     source,
     context,
     evalIn,
+    /** Every `history.replaceState`/`pushState` URL the page wrote, in order. */
+    historyCalls,
     /** A top-level function of the page, so tests can call it directly. */
     fn(name) {
       const value = evalIn(`typeof ${name} === 'function' ? ${name} : undefined`);

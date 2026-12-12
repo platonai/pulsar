@@ -16,6 +16,10 @@ import ai.platon.pulsar.agentic.event.AgentEventBus
 import ai.platon.pulsar.agentic.event.detail.DefaultServerSideAgentEventHandlers
 import ai.platon.pulsar.agentic.inference.InferenceEngine
 import ai.platon.pulsar.agentic.model.AgentHistory
+import ai.platon.pulsar.agentic.tools.PendingQuestion
+import ai.platon.pulsar.agentic.tools.UserQuestionEvent
+import ai.platon.pulsar.agentic.tools.UserQuestionEventType
+import ai.platon.pulsar.agentic.tools.UserQuestions
 import ai.platon.pulsar.agentic.tools.advanced.agent.skillsummary.SkillSummarizer
 import ai.platon.pulsar.agentic.tools.advanced.agent.skillsummary.SkillSummaryConfig
 import ai.platon.pulsar.agentic.tools.advanced.common.JsonlPersistence
@@ -318,16 +322,45 @@ open class StatefulAgentRunner(
                 entry.failed(ResourceStatus.SC_EXPECTATION_FAILED)
                 entry.failureReason = INTERRUPTED_REASON
                 entry.message = "Agent task did not complete before the server restarted"
+                // Nobody can answer a question asked by a process that is gone: clear the
+                // live field and leave an `question.expired` step behind, so the restored
+                // row does not advertise a question as still waiting.
+                expireRestoredQuestion(entry)
                 statusCache.put(entry.id, entry)
                 // Persist the correction so subsequent restores see a terminal row.
                 persistence.append(entry)
                 logger.debug("Restored interrupted agent task {} as failed", entry.id)
                 return@forEach
             }
+            expireRestoredQuestion(entry)
             statusCache.put(entry.id, entry)
             logger.debug("Restored agent task {}", entry.id)
         }
         logger.info("Restored {} agent task(s) from disk", latest.size)
+    }
+
+    /**
+     * Clear a restored row's [AgentTaskStatus.pendingQuestion]: the asker died with the
+     * previous process, so no answer can ever resume it.
+     */
+    private fun expireRestoredQuestion(entry: AgentTaskStatus) {
+        val question = entry.pendingQuestion ?: return
+        entry.pendingQuestion = null
+        entry.lastModifiedTime = Instant.now()
+        runCatching {
+            recordStructuredEvent(
+                entry,
+                AgentTaskEvent.TYPE_QUESTION_EXPIRED,
+                detail = linkedMapOf(
+                    "questionId" to question.questionId,
+                    "question" to question.question,
+                    "reason" to UserQuestions.REASON_SERVER_RESTART,
+                ),
+                text = "question not answered: ${UserQuestions.REASON_SERVER_RESTART}",
+            )
+        }.onFailure { error ->
+            logger.warn("Recording a restored question expiry failed: {}", error.message)
+        }
     }
 
     /**
@@ -661,6 +694,82 @@ open class StatefulAgentRunner(
                 text = "${event.decision.name.lowercase()}: ${request.effect.id} ${request.target.describe()}" +
                     (event.reason?.let { " — $it" } ?: ""),
             )
+        }
+    }
+
+    /**
+     * Translate one question-queue change into a step of this task's log, and mirror the
+     * live question onto [AgentTaskStatus.pendingQuestion].
+     *
+     * `statusWord()` deliberately stays `running`: a waiting run is running, and the field
+     * is what tells an operator it is blocked on them. The step is what survives the status
+     * TTL, so `agent events` still shows which question was asked and how it ended.
+     *
+     * @param status the task the question belongs to
+     * @param event the queue change reported by [ai.platon.pulsar.agentic.tools.UserQuestions]
+     */
+    internal fun recordUserQuestionEvent(status: AgentTaskStatus, event: UserQuestionEvent) {
+        when (event.type) {
+            UserQuestionEventType.ASKED -> {
+                status.pendingQuestion = PendingQuestion(
+                    questionId = event.questionId,
+                    question = event.question.orEmpty(),
+                    options = event.options,
+                    allowFreeText = event.allowFreeText,
+                    askedAt = event.askedAt,
+                    expiresAt = event.expiresAt,
+                )
+                status.lastModifiedTime = Instant.now()
+                recordStructuredEvent(
+                    status,
+                    AgentTaskEvent.TYPE_QUESTION_ASKED,
+                    detail = linkedMapOf(
+                        "questionId" to event.questionId,
+                        "question" to event.question,
+                        "options" to event.options,
+                        "allowFreeText" to event.allowFreeText,
+                        "expiresAt" to event.expiresAt?.toString(),
+                    ),
+                    text = "waiting for an answer: ${event.question.orEmpty()}",
+                )
+            }
+
+            UserQuestionEventType.ANSWERED -> {
+                // Only the question this step names may clear the live field: a resumed
+                // model can ask again before this step is recorded, and clearing
+                // unconditionally would hide the newer question.
+                if (status.pendingQuestion?.questionId == event.questionId) {
+                    status.pendingQuestion = null
+                }
+                status.lastModifiedTime = Instant.now()
+                recordStructuredEvent(
+                    status,
+                    AgentTaskEvent.TYPE_QUESTION_ANSWERED,
+                    detail = linkedMapOf(
+                        "questionId" to event.questionId,
+                        "answer" to event.answer,
+                        "source" to event.source?.name?.lowercase(),
+                    ),
+                    text = "answered: ${event.answer.orEmpty()}",
+                )
+            }
+
+            UserQuestionEventType.EXPIRED -> {
+                if (status.pendingQuestion?.questionId == event.questionId) {
+                    status.pendingQuestion = null
+                }
+                status.lastModifiedTime = Instant.now()
+                recordStructuredEvent(
+                    status,
+                    AgentTaskEvent.TYPE_QUESTION_EXPIRED,
+                    detail = linkedMapOf(
+                        "questionId" to event.questionId,
+                        "question" to event.question,
+                        "reason" to event.reason,
+                    ),
+                    text = "question not answered: ${event.reason ?: "expired"}",
+                )
+            }
         }
     }
 
@@ -1931,6 +2040,22 @@ open class StatefulAgentRunner(
                     runCatching { recordAccessEvent(status, event) }
                         .onFailure { error -> logger.warn("recording an access decision failed: {}", error.message) }
                 }
+                // The question queue is per task too (`system.askUser`): the observer turns
+                // "waiting for an answer" into a step and mirrors the live question onto the
+                // status row, so `agent status` / `command.status` can say the run is blocked
+                // on the operator instead of merely slow. Cleared in the finally, which also
+                // cancels a question still waiting when the task ends.
+                val askUserEnabled = runCatching {
+                    session.sessionConfig.getBoolean(ASK_USER_ENABLED_KEY, true)
+                }.getOrDefault(true)
+                if (askUserEnabled) {
+                    it.agentToolManager.beginUserQuestions(status.id).observer = { event ->
+                        runCatching { recordUserQuestionEvent(status, event) }
+                            .onFailure { error ->
+                                logger.warn("recording a question event failed: {}", error.message)
+                            }
+                    }
+                }
                 // Explicit coding flag, never auto-detected: the coding flag is
                 // opt-in per call (`command_run`'s coding argument, e.g. the CLI's
                 // agent run --coding). A resumed run inherits it from its checkpoint.
@@ -2118,6 +2243,11 @@ open class StatefulAgentRunner(
                 // The approval queue is dropped by resetAccessPolicy below; clear the
                 // observer first so nothing reports into a finished task's log.
                 it.agentToolManager.accessApprovals?.observer = null
+                // Cancel a question the task was still waiting on and drop the queue: the
+                // tool returns `not answered: task cancelled` instead of leaving the run
+                // parked, and the next task starts with no stale question.
+                runCatching { it.agentToolManager.resetUserQuestions() }
+                    .onFailure { w -> logger.warn("reset user questions failed: {}", w.message) }
                 // Write point 3 (§6.1): record the terminal task state in the
                 // workspace manifest. Done from finally so cancelled/failed runs
                 // are still recorded.
@@ -2653,6 +2783,9 @@ open class StatefulAgentRunner(
          * channel before `b4.run`, and no environment is collected for it.
          */
         const val CHANNEL_SELECTION_ENABLED_KEY = "browser4.agent.channelSelection.enabled"
+
+        /** `system.askUser` switch: off keeps the tool defined but returns `rejected`. */
+        const val ASK_USER_ENABLED_KEY = "browser4.agent.askUser.enabled"
 
         /**
          * Max tasks whose live step logs stay in memory (see the `eventLogs`

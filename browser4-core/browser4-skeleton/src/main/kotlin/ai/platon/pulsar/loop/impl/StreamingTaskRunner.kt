@@ -408,6 +408,25 @@ open class StreamingTaskRunner(
                     return@runTaskLoopWhileActive
                 }
 
+                // The session this runner drives can be closed and replaced while
+                // the loop keeps running (`swarm close` followed by a new
+                // `swarm create`). The session config — the engine channel
+                // included — is what every fetch of this loop uses, so carrying on
+                // would silently keep fetching through the old engine. Exit so the
+                // loop's supervisor rebinds a fresh runner to the live session;
+                // the URL taken from the pool goes back so the rebound runner
+                // picks it up instead of leaving the submitted task unfinished.
+                if (isFetchSessionStale()) {
+                    logger.info(
+                        "Fetch session #{} was closed or replaced; stopping task runner #{} " +
+                                "so the crawl loop can rebind | requeue {}",
+                        session.id, id, url.configuredUrl
+                    )
+                    runCatching { session.context.submit(url) }
+                        .onFailure { logger.warn("Failed to requeue {} | {}", url.configuredUrl, it.message) }
+                    return@runTaskLoopWhileActive
+                }
+
                 tracer?.trace(
                     "{}. {}/{} running tasks, processing {}",
                     globalState.globalTasks,
@@ -448,6 +467,24 @@ open class StreamingTaskRunner(
                 }
             }
         }
+    }
+
+    /**
+     * True when the loop can no longer fetch through [session] without silently
+     * driving the wrong engine: the session was closed, or a live tab-free swarm
+     * session replaced it.
+     *
+     * The session config (engine channel, display mode, profile mode, ...) is
+     * what every fetch of this loop uses, so a stale session must stop this
+     * runner instead of serving the next URL with the old engine.
+     * */
+    internal fun isFetchSessionStale(): Boolean {
+        if (!session.isActive) {
+            return true
+        }
+        val context = session.context as? AbstractPulsarContext ?: return false
+        val liveSwarm = StreamingTaskLoop.liveSwarmSession(context) ?: return false
+        return liveSwarm !== session
     }
 
     private suspend fun checkEmptyUrlSequence(idleSeconds: Int) {

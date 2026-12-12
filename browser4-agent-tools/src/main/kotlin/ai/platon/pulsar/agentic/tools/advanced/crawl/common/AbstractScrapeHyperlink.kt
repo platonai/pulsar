@@ -99,8 +99,15 @@ abstract class AbstractScrapeHyperlink(
         var rs: ResultSet = ResultSets.newSimpleResultSet()
 
         try {
-            response.statusCode = ResourceStatus.SC_OK
             rs = executeQuery(sql.sql)
+            // Only a statement that actually ran is a success.  The previous order
+            // stamped SC_OK *before* the query, so a failure raised afterwards (the
+            // result-set conversion, a broken connection) left the task looking like
+            // a 200 response with no rows.  The inner executor records its own
+            // 4xx/5xx for H2 rejections, which must not be overwritten here.
+            if (response.statusCode < ResourceStatus.SC_BAD_REQUEST) {
+                response.statusCode = ResourceStatus.SC_OK
+            }
         } catch (e: JdbcSQLException) {
             response.statusCode = ResourceStatus.SC_EXPECTATION_FAILED
             // Capture the SQL error message so the CLI can display it

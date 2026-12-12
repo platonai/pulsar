@@ -318,6 +318,10 @@ Browser4 stealth layer is **automatically skipped** for `ego-lite` and `cloakbro
 // Cloud browser service (e.g. Browserless, BrowserUse cloud) exposes a CDP endpoint.
 {"tool": "session.attach", "arguments": {"cdpEndpoint": "ws://cloud-provider.com:9222/devtools/browser/abc"}}
 
+// A provider whose browser-level socket is under its OWN route (no /devtools/browser
+// segment) must say so, or the backend reduces it to host:port and probes HTTP:
+{"tool": "session.attach", "arguments": {"cdpEndpoint": "wss://cloud-provider.com/browser-run?browser=kitesurf&token=…", "cdpFormat": "browser"}}
+
 // Electron app started with --remote-debugging-port:
 {"tool": "session.attach", "arguments": {"cdpPort": 9222}}
 ```

@@ -1,5 +1,10 @@
 package ai.platon.pulsar.protocol.browser.resolver
 
+import ai.platon.pulsar.api.Browser
+import ai.platon.pulsar.api.BrowserId
+import ai.platon.pulsar.api.model.BrowserSettings
+import ai.platon.pulsar.browser.compat.patch.moli.MoliChromeService
+import ai.platon.pulsar.chrome.PulsarBrowser
 import ai.platon.pulsar.common.config.ImmutableConfig
 import org.slf4j.LoggerFactory
 import java.nio.file.Files
@@ -11,6 +16,9 @@ import java.nio.file.Path
  * Moli 是 Lexmount 出品的开源 Rust 无头浏览器，专为 AI Agent 设计。它不是 Chromium
  * 内核（没有 v8，用自己的引擎），原生支持 CDP、WebDriver Classic 和 WebDriver BiDi 三种
  * 自动化协议。单二进制，无需额外驱动，Windows/macOS/Linux 全覆盖。
+ *
+ * 在 Browser4 中的定位：**轻量级采集内核**。主要承担 crawl / swarm 的规模化数据采集，
+ * 用更低的资源占用与启动成本换取采集吞吐；不替代 Chrome 做兼容性验证或强交互场景。
  *
  * 启动命令（工厂分配好 host/port 后 resolver 填充）：
  * ```
@@ -52,13 +60,46 @@ class MoliBinaryResolver : BrowserBinaryResolver {
     override val isChromiumBased: Boolean = false
 
     /**
-     * moli 1.1.28 在重页面（Amazon 商品页）上只能承受 **1 个并发页面**：
-     * 6–12 个并发标签时每页返回 `got 200 0`（空 body）并转入 `Retry(1601)` 重试风暴；
-     * 单标签同样页面 37–40s 成功。声明后 swarm 会话的并发会被收敛到 1/1。
+     * Moli 的并发模型（上游 2026-12-08 在 issue #664 确认）：
+     * **一个 moli 进程只跑一个活跃页面**。1.1.28 实测中同一进程 6–12 个并发标签抓商品页
+     * 返回 `got 200 0`（空 body）并转入 `Retry(1601)` 风暴；单标签 37–40s 成功。
+     * Moli 团队确认该上限符合预期，需要并行时应给每个 worker 一个独立进程（process-per-worker），
+     * 而不是在同一个进程里多开标签——所以这不是 Browser4 的误判，也不是待修的产品缺陷。
      *
-     * 未验证 2–5 并发的行为，所以先按实测上限声明，等上游给出并发模型再调。
+     * Browser4 的两处规避：
+     * 1. `PulsarSessionManager.clampSwarmConcurrency` 在会话层收敛 `maxOpenTabs × maxBrowserContexts`；
+     * 2. `ChannelAwareBrowserFetcher` 按 channel 用 Semaphore 在 fetcher 层串行化，保证落到
+     *    单个 moli 进程的页面始终是一页一个（会话记账之外的共享任务循环也被覆盖）。
+     *
+     * 空页问题的另一个混淆变量是 CDP 事件缺字段（I2），已由 compat patch + base v4.11.36 修复；
+     * 但事件修复不等于并发上限解除，上游建议仍是单进程一页。
      */
     override val maxConcurrentPages: Int? = 1
+
+    /**
+     * 接管 CDP 连接：沿用标准 HTTP 发现链路（moli 提供 `json/list`、`json/version` 等端点），
+     * 但把 DevTools 会话建在 moli 兼容层提供的 transport 上。
+     *
+     * moli 的 `Network.requestWillBeSent` 缺少 schema 必填的 `request.initialPriority`，
+     * 基座事件分发器会整条丢弃该事件，导致网络空闲等待、响应状态判定等能力在 moli 上缺数据。
+     * 修复只发生在 moli 引擎侧（`ai.platon.pulsar.browser.compat.patch.moli`），不修改
+     * 基座的 CDP schema，符合仓库的浏览器兼容代码规范。
+     */
+    override fun connectCdp(
+        browserId: BrowserId, cdpHost: String, cdpPort: Int, settings: BrowserSettings
+    ): Browser? {
+        // The standard service owns HTTP tab discovery; only the DevTools sessions need the
+        // engine-specific payload repair.
+        val discovery = PulsarBrowser(cdpPort, settings)
+        try {
+            val service = MoliChromeService(discovery.chrome)
+            logger.info("Creating moli browser with CDP event repair | {}:{}", cdpHost, cdpPort)
+            return PulsarBrowser(browserId, service, settings, null)
+        } catch (e: Exception) {
+            runCatching { discovery.close() }
+            throw e
+        }
+    }
 
     override fun resolveBinary(config: ImmutableConfig?): Path? {
         // 1. 显式配置优先

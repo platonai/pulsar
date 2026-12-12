@@ -96,6 +96,20 @@ browser4-cli open --channel cloakbrowser https://example.com
 - **Obscura 不注入 stealth**：它自己内置了反检测（`--stealth` 开关 → 随机 UA、拦截 tracker、隐藏 webdriver），Browser4 再注入会造成双层冲突
 - **Lightpanda / Moli 注入 stealth**：它们不带自己的 stealth 层，让 Browser4 的 stealth.js 和 UA 重写正常工作
 
+### Lightpanda / Moli 在 Browser4 中的定位（轻量采集内核）
+
+Lightpanda 与 Moli 都是这组非 Chromium 通道里的**轻量级采集内核**：没有 Chromium/V8 包袱，
+单二进制拉起原生 CDP server，启动快、部署轻。在本项目中它们主要承担 `crawl` 与 `swarm`
+的规模化数据采集——目标是用更少的机器资源跑更多页面，把采集吞吐提上去、
+把单页资源消耗与成本压下来。它们不替代 Chrome 做兼容性验证或强交互场景。
+
+| 维度 | Lightpanda | Moli Engine |
+|---|---|---|
+| 角色 | 批量采集的执行引擎 | 批量采集的执行引擎 |
+| 主战场 | `crawl`（种子列表 / 递归抓取）与 `swarm`（并行 X-SQL 抽取） | 同左 |
+| 资源与成本 | Rust 非 Chromium、单二进制；文档记录内存中等，CI 无需 Chrome 镜像 | 内存较低、启动快，单二进制 |
+| 并发口径 | 未声明 `maxConcurrentPages`（`null`，不限制），按会话配置并行 | 单进程只跑一个活跃页（上游 #664 确认）；Browser4 以会话 clamp + fetcher 串行化规避空页，真正并行靠 process-per-worker |
+
 ### 关键实现文件（jar 清单）
 
 - `browser4-plugins/browser4-browser-lightpanda/` → `LightpandaBinaryResolver.kt` — `isChromiumBased = false`，实现 `buildCdpStartCommand()`，支持 `--obey-robots`、`--log-level`、`--http-proxy` 等可选参数
@@ -113,6 +127,29 @@ browser4-cli open --channel cloakbrowser https://example.com
 
 对比 4.11.34 及更早：每个这类事件都会打一条完整栈（一次 Amazon 采集实测 3282 条），把真正的失败埋掉。
 上游修复见 platonai/Browser4base `2a84b0aaa`（v4.11.36），产品侧记录见 issue #664 / I2。
+
+### CDP 命令容错（moli 1.1.28 实测）
+
+moli 的 `Runtime.callFunctionOn` 把函数编译在主 frame 的 realm，即使 `objectId` 来自同源
+iframe：函数里的 `HTMLElement` 是主文档构造器，`this` 却是子 frame 元素，于是
+`this instanceof HTMLElement` 恒为 false。base 的 DOM click/focus 脚本正是用这个守卫，
+结果 frame 内 `click` 命令成功返回但页面无变化（fill 不走坐标/守卫，所以正常）。
+
+moli 兼容层（`ai.platon.pulsar.browser.compat.patch.moli.MoliCdpCommandPatch`）在出站
+`PayloadAdaptingTransport` 中把该守卫改写为按元素自身 realm 判定
+（`this.ownerDocument.defaultView.HTMLElement`），与 Chrome 的 per-realm 编译语义一致；
+其他命令与函数内容原样透传。核心与 CDP driver 不含任何引擎分支。
+
+已验证可用（moli 1.1.28，详见 `docs-dev/copilot/moli-browser-test-matrix-2026-12-10.md` §6.3）：
+`Page.getFrameTree` / `captureScreenshot` / `printToPDF`、`Console.messageAdded`、对话框事件与
+处理、`Network.setExtraHTTPHeaders` / `emulateNetworkConditions`、`Emulation` 的
+geo / media / device / timezone、`Browser.setDownloadBehavior`、`Target.createTarget` /
+`closeTarget`，以及 hover / 拖拽 / 滚轮 / 焦点输入。
+
+已知缺口：moli 不派发 `Runtime.exceptionThrown` 和 `Log.entryAdded`，`Console.messageAdded`
+也没有 `source=javascript` 条目，因此**未捕获页面异常不会出现在 `errors` 输出里**
+（`console.error` 仍可见）；`Emulation.setLocaleOverride` 返回成功但无效果。moli 仅 headless，
+无 Chromium 扩展能力。
 
 ### 纯配置驱动的非 Chromium 通道
 
@@ -191,7 +228,7 @@ ChromeLauncher 拼接 `--remote-debugging-port`、`--user-data-dir` 等 Chromium
 | `channelAliases` | 小写别名集合，用于路由选择 | — |
 | `stealthInjectable` | Browser4 stealth 层是否注入 | — |
 | `isChromiumBased` | 内核类型，工厂分流依据 | `true` |
-| `maxConcurrentPages` | 引擎能承受的并发页面数；`null` = 不限制。swarm 会话据此收敛 `maxOpenTabs`/`maxBrowserContexts`（moli 实测 = 1，见 #664） | `null` |
+| `maxConcurrentPages` | 引擎能承受的并发页面数；`null` = 不限制。swarm 会话据此收敛 `maxOpenTabs`/`maxBrowserContexts`，fetcher 层再按 channel 用信号量串行化。moli 声明 1 = 上游 #664 确认的「单进程一个活跃页」，不是 Browser4 误判；空页问题已规避，真正并行需 process-per-worker | `null` |
 | `resolveBinary(config)` | 解析二进制路径 | `null`（交给外部库默认查找） |
 | `buildCdpStartCommand(host, port, config)` | 构建 CDP 启动命令 | `null`（仅非 Chromium 需实现） |
 | `postLaunchHook(userDataDir)` | Profile 硬化 hook | 空实现 |
@@ -282,7 +319,7 @@ Browser4 的 stealth 层包含 page-world stealth.js 和 launch-time UA 重写�
 
 ## 九、测试覆盖
 
-`NonChromiumBrowserSmokeTest` 覆盖三款非 Chromium 浏览器的端到端冒烟：
+`NonChromiumBrowserSmokeTest` 覆盖三款非 Chromium 浏览器的端到端冒烟（测试位于 `browser4-browser-moli` 模块：resolver 只能从插件 jar 通过 ServiceLoader 发现，而插件依赖 `browser4-protocol`，所以 protocol 不能反向依赖插件；moli 模块把 lightpanda / obscura 插件声明为 test 依赖）：
 
 | 验证项 | 说明 |
 |---|---|

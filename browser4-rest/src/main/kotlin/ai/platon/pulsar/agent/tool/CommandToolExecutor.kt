@@ -5,6 +5,8 @@ import ai.platon.pulsar.agentic.model.TaskPolicy
 import ai.platon.pulsar.agentic.model.ToolExample
 import ai.platon.pulsar.agentic.model.ToolSpec
 import ai.platon.pulsar.agentic.tools.TaskEnvelopes
+import ai.platon.pulsar.agentic.tools.AnswerSource
+import ai.platon.pulsar.agentic.tools.AnswerStatus
 import ai.platon.pulsar.agentic.tools.builtin.AbstractToolExecutor
 import ai.platon.pulsar.coding.AccessPreset
 import ai.platon.pulsar.coding.AdditionalDirs
@@ -519,6 +521,52 @@ class CommandToolExecutor(
                 ),
             ),
         )
+
+        toolSpec["answer"] = ToolSpec(
+            domain = domain,
+            method = "answer",
+            arguments = listOf(
+                ToolSpec.Arg("id", "String", null, "Task id returned by `command.run`. Required."),
+                ToolSpec.Arg(
+                    "text", "String", null,
+                    "The answer. Required and must not be blank; it must be one of the " +
+                        "question's `options` when free text is not allowed.",
+                ),
+                ToolSpec.Arg(
+                    "questionId", "String?", "null",
+                    "The question being answered (`pendingQuestion.questionId` from " +
+                        "`command.status`). Supply it when known: a mismatch is refused with " +
+                        "`409` instead of answering a different question.",
+                ),
+            ),
+            returnType = "String",
+            description = "Answer the question a running task is waiting on (`system.askUser`).",
+            help = """
+                command.answer(id: String, text: String, questionId?: String)
+
+                The run is blocked inside `system.askUser` until an answer arrives, it times
+                out, or the task ends. `command.status` says which question is pending
+                (`pendingQuestion.questionId` / `.question` / `.options` / `.expiresAt`) while
+                the status word stays `running`.
+
+                `answered=true` means the live question received it. `answered=false` is a
+                normal race — the question expired or was answered while you were typing —
+                and comes with `reason` instead of an error. A `questionId` that does not
+                match the pending question is refused, so a late answer cannot land on a
+                newer question.
+            """.trimIndent(),
+            outputSchema = TaskEnvelopes.STATUS_SCHEMA,
+            examples = listOf(
+                ToolExample(
+                    title = "Answer the pending question",
+                    args = mapOf(
+                        "id" to "5c3a1f2e-9b47-4d21-8f0a-1e6b7c8d9a01",
+                        "questionId" to "q-7f3c9a",
+                        "text" to "Shanghai",
+                    ),
+                ),
+            ),
+        )
     }
 
     /**
@@ -833,6 +881,42 @@ class CommandToolExecutor(
                 pulsarObjectMapper().writeValueAsString(envelopeOf(status) + payload)
             }
 
+            // command.answer(id: String, text: String, questionId?: String)
+            "answer" -> {
+                validateArgs(
+                    args, allowed = setOf("id", "text", "questionId") + SESSION_ARG,
+                    required = setOf("id", "text"), functionName
+                )
+                val sessionId = paramString(args, "sessionId", functionName, default = DEFAULT_SESSION_ID)!!
+                val id = paramString(args, "id", functionName)!!
+                val text = paramString(args, "text", functionName)!!.trim()
+                require(text.isNotEmpty()) { "text must not be blank" }
+                val questionId = paramString(args, "questionId", functionName, required = false)
+                val status = service.getStatus(sessionId, id) ?: CommandStatus.notFound(id)
+                val attempt = service.answerQuestion(id, questionId, text, AnswerSource.MCP)
+                val answered = attempt?.status == AnswerStatus.ANSWERED
+                val reason = when {
+                    attempt == null -> "no question channel is live for this task"
+                    answered -> "answered"
+                    attempt.status == AnswerStatus.QUESTION_MISMATCH ->
+                        "questionId does not match the pending question"
+                    attempt.status == AnswerStatus.INVALID_OPTION ->
+                        "answer is not one of the offered options"
+                    else -> "no question is pending (it was answered or expired)"
+                }
+                // Re-read after the answer: the envelope must no longer carry the cleared
+                // `pendingQuestion`, so a client can poll and see the run is unblocked.
+                val after = service.getStatus(sessionId, id) ?: status
+                pulsarObjectMapper().writeValueAsString(
+                    envelopeOf(after) + linkedMapOf<String, Any?>(
+                        "taskId" to id,
+                        "answered" to answered,
+                        "questionId" to (attempt?.question?.questionId ?: questionId),
+                        "reason" to reason,
+                    )
+                )
+            }
+
             // command.goal(id: String, text?: String, reason?: String)
             "goal" -> {
                 validateArgs(
@@ -962,6 +1046,9 @@ class CommandToolExecutor(
             // for, and is it still on it", which no amount of prose in the steps can.
             goal = status.goal,
             goalTool = "command_goal",
+            // A question the run is blocked on: `status` stays `running`, so this field is
+            // what tells a supervisor the run is waiting for a human, not merely slow.
+            pendingQuestion = status.pendingQuestion,
         )
     }
 

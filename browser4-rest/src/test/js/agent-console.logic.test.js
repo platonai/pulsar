@@ -200,3 +200,42 @@ test('getActiveSession() finds the session the page is showing', () => {
   page.evalIn("state.session = 'web-9'");
   assert.equal(call('getActiveSession()'), null);
 });
+
+test('a console URL without ?session= starts a new session and pins it in the address bar', () => {
+  // The session is URL-scoped, never inherited from localStorage: a plain agent.html visit
+  // (and the showcase's "去运行" handover) must open a fresh conversation.
+  const fresh = loadConsole({ storage: { 'b4.agent.web.session': 'web-previous' } });
+  const initial = fresh.evalIn('readInitialState()');
+  assert.equal(initial.freshSession, true);
+  assert.equal(initial.taskParam, null);
+  assert.equal(initial.promptParam, null);
+  const session = fresh.evalIn('state.session');
+  assert.match(session, /^web-[0-9a-f]{8}$/);
+  assert.notEqual(session, 'web-previous');
+  // Refresh restores exactly this session because the generated id lands in the URL.
+  assert.deepEqual(fresh.historyCalls, ['/agent.html?session=' + session]);
+});
+
+test('the showcase prompt link starts a new session and drops ?prompt= after prefilling', () => {
+  const handover = loadConsole({ search: '?prompt=open%20the%20product%20page' });
+  const initial = handover.evalIn('readInitialState()');
+  assert.equal(initial.promptParam, 'open the product page');
+  assert.equal(initial.freshSession, true);
+  const session = handover.evalIn('state.session');
+  assert.match(session, /^web-[0-9a-f]{8}$/);
+  // A refresh keeps the session and the restored draft instead of resetting the prompt.
+  assert.deepEqual(handover.historyCalls, ['/agent.html?session=' + session]);
+});
+
+test('an explicit ?session= / ?s= is restored as-is and the URL is left alone', () => {
+  const resumed = loadConsole({ search: '?session=web-keep' });
+  const initial = resumed.evalIn('readInitialState()');
+  assert.equal(initial.freshSession, false);
+  assert.equal(resumed.evalIn('state.session'), 'web-keep');
+  assert.deepEqual(resumed.historyCalls, []);
+
+  const short = loadConsole({ search: '?s=web-short' });
+  assert.equal(short.evalIn('readInitialState().freshSession'), false);
+  assert.equal(short.evalIn('state.session'), 'web-short');
+  assert.deepEqual(short.historyCalls, []);
+});

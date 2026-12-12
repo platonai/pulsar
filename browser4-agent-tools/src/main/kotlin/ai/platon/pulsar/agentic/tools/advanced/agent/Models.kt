@@ -58,6 +58,19 @@ data class AgentTaskStatus(
      * same record's message said the page had loaded with HTTP 200.
      */
     var pageStatusCode: Int = PAGE_STATUS_UNKNOWN,
+
+    /**
+     * The question the agent is currently waiting on (`system.askUser`), or `null` when it
+     * is not waiting on one.
+     *
+     * Deliberately a field rather than a new status word: `statusWord()` and
+     * [TaskEnvelopes.STATUSES] describe WHERE the task is in its lifecycle, and a run that
+     * is waiting for an answer is still `running` — an operator surface must see
+     * "running + pendingQuestion" and say "waiting for you", not invent a sixth status.
+     *
+     * Defaults to `null` so rows written before the field existed still deserialize.
+     */
+    var pendingQuestion: ai.platon.pulsar.agentic.tools.PendingQuestion? = null,
 ) {
     val status: String get() = ResourceStatus.getStatusText(statusCode)
 
@@ -559,5 +572,6 @@ fun AgentTaskStatus.detachedSnapshot(includeHistory: Boolean = true): AgentTaskS
     snapshot.mutations = mutations
     snapshot.readOnlyRounds = readOnlyRounds
     snapshot.goal = goal
+    snapshot.pendingQuestion = pendingQuestion
     return snapshot
 }

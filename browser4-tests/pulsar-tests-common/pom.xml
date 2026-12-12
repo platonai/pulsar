@@ -14,7 +14,7 @@
     <parent>
         <groupId>ai.platon.pulsar</groupId>
         <artifactId>browser4</artifactId>
-        <version>4.17.5-SNAPSHOT</version>
+        <version>4.17.7-SNAPSHOT</version>
         <relativePath>../../pom.xml</relativePath>
     </parent>
 
@@ -49,15 +49,15 @@
                     </execution>
                 </executions>
             </plugin>
-            <plugin>
-                <groupId>org.jetbrains.kotlin</groupId>
-                <artifactId>kotlin-maven-plugin</artifactId>
-                <configuration>
-                    <sourceDirs>
-                        <sourceDir>${project.basedir}/src/main/kotlin</sourceDir>
-                    </sourceDirs>
-                </configuration>
-            </plugin>
+            <!-- Do not set kotlin-maven-plugin's <sourceDirs> at plugin level here:
+                 plugin-level configuration is merged into every execution of the
+                 plugin, so a single src/main/kotlin entry also overrode the
+                 inherited `test-compile` execution.  That pointed the *test*
+                 compile at src/main/kotlin, so every build recompiled the whole
+                 main source set into the test output and kept invalidating
+                 target/kotlin-ic/test (measured: 37 s per build instead of
+                 0.4 s).  The dirs live in the parent POM's execution-scoped
+                 configurations instead, like browser4-pdk. -->
             <plugin>
                 <artifactId>maven-remote-resources-plugin</artifactId>
                 <executions>

@@ -10,6 +10,9 @@ import ai.platon.pulsar.agentic.tools.advanced.agent.AgentTaskRunStats
 import ai.platon.pulsar.agentic.tools.advanced.agent.AgentTaskStatus
 import ai.platon.pulsar.agentic.tools.advanced.agent.AgentTraceIndex
 import ai.platon.pulsar.agentic.tools.advanced.agent.StatefulAgentRunner
+import ai.platon.pulsar.agentic.tools.AnswerAttempt
+import ai.platon.pulsar.agentic.tools.AnswerSource
+import ai.platon.pulsar.agentic.tools.UserQuestions
 import ai.platon.pulsar.agentic.common.SecretRedactor
 import ai.platon.pulsar.agentic.tools.advanced.crawl.PageVisitRequest
 import ai.platon.pulsar.agentic.tools.advanced.crawl.PageVisitStatus
@@ -689,6 +692,39 @@ class UserCommandExecutor(
      * about the task, not about the process that ran it.
      */
     fun goal(sessionId: String, id: String): AgentGoalStatus? = getStatus(sessionId, id)?.goal
+
+    /**
+     * Deliver an answer to the question agent task [id] is waiting on (`system.askUser`).
+     *
+     * Probes every session's runner, like [cancelAgentTask]: the REST/MCP channel only knows
+     * the task id. A finished task keeps no queue — the question is expired with the task —
+     * so there is deliberately no snapshot path here: an answer must reach a live waiter or
+     * be refused.
+     *
+     * @return the answer attempt, or `null` when no live task owns [id]
+     */
+    fun answerQuestion(
+        id: String,
+        questionId: String?,
+        text: String,
+        source: AnswerSource,
+    ): AnswerAttempt? {
+        val questions = liveUserQuestions(id) ?: return null
+        val attempt = questions.answer(questionId, text, source)
+        logger.info(
+            "Answer for agent task {} (question={}, source={}): {}",
+            id, questionId ?: "current", source, attempt.status
+        )
+        return attempt
+    }
+
+    /** The live question queue of [taskId], or `null` when no running task owns it. */
+    private fun liveUserQuestions(taskId: String): UserQuestions? =
+        agentRunners.values.firstNotNullOfOrNull { runner ->
+            (runner.session.companionAgent as? BasicBrowserAgent)
+                ?.agentToolManager?.userQuestions
+                ?.takeIf { it.taskId == taskId }
+        }
 
     /**
      * Look up a command status by task ID.

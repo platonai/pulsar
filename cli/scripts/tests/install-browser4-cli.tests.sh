@@ -142,6 +142,11 @@ test "--skip-local flag accepted" bash -c "
     bash '$INSTALL_SCRIPT' --skip-local --dry-run 2>&1 | grep -q 'Skipping local binary check'
 "
 
+test "--version skips the local binary check" bash -c "
+    # A stale binary next to the script must not override an explicit tag.
+    bash '$INSTALL_SCRIPT' --version v4.11.0 --dry-run --no-path 2>&1 | grep -q 'Skipping local binary check'
+"
+
 test "--no-path flag accepted" bash -c "
     ! bash '$INSTALL_SCRIPT' --no-path --dry-run 2>&1 | grep -q 'Added to PATH'
 "
@@ -348,6 +353,15 @@ test "get_binary_name adds .exe on win32" bash -c "
     [[ \"\$name\" == 'browser4-cli-win32-x64.exe' ]]
 "
 
+test "get_platform_key never asks for an unpublished win32-arm64 build" bash -c "
+    # Windows on ARM would otherwise request a binary no release publishes and
+    # fail on both download sources.
+    source '$FUNC_TEST_SCRIPT' >/dev/null 2>&1
+    detect_os() { echo win32; }
+    detect_arch() { echo arm64; }
+    [[ \"\$(get_platform_key)\" == 'win32-x64' ]]
+"
+
 test "get_binary_name omits .exe on linux" bash -c "
     source '$FUNC_TEST_SCRIPT' >/dev/null 2>&1
     name=\$(get_binary_name 'linux-x64')
@@ -411,9 +425,61 @@ test "pick_backend_action returns upgrade when installed" bash -c "
     [[ \"\$(pick_backend_action 'Installed bundle: v4.13.0 (at 2026-01-01T00:00:00Z)')\" == 'upgrade' ]]
 "
 
-test "pick_backend_action defaults to upgrade on empty status" bash -c "
+test "pick_backend_action defaults to install on empty status" bash -c "
+    # An empty status means 'no CLI answer' (fresh machine, or status failed).
+    # Defaulting to upgrade ran 'upgrade' on a machine with nothing to upgrade.
     source '$FUNC_TEST_SCRIPT' >/dev/null 2>&1
-    [[ \"\$(pick_backend_action '')\" == 'upgrade' ]]
+    [[ \"\$(pick_backend_action '')\" == 'install' ]]
+"
+
+test "pick_backend_action defaults to install on unparseable status" bash -c "
+    source '$FUNC_TEST_SCRIPT' >/dev/null 2>&1
+    [[ \"\$(pick_backend_action 'command not found')\" == 'install' ]]
+"
+
+test "install_backend returns non-zero when the backend step fails" bash -c "
+    source '$FUNC_TEST_SCRIPT' >/dev/null 2>&1
+    d=\$(mktemp -d)
+    stub=\"\$d/browser4-cli\"
+    printf '#!/bin/sh\nif [ \"\$1\" = status ]; then echo \"Installed bundle: v4.0.0\"; exit 0; fi\necho boom >&2\nexit 1\n' > \"\$stub\"
+    chmod +x \"\$stub\"
+    rc=0
+    install_backend \"\$stub\" '' >/dev/null 2>&1 || rc=\$?
+    rm -rf \"\$d\"
+    [[ \$rc -ne 0 ]]
+"
+
+test "install_backend returns zero when the backend step succeeds" bash -c "
+    source '$FUNC_TEST_SCRIPT' >/dev/null 2>&1
+    d=\$(mktemp -d)
+    stub=\"\$d/browser4-cli\"
+    printf '#!/bin/sh\nif [ \"\$1\" = status ]; then echo \"Installed bundle: not installed\"; exit 0; fi\nexit 0\n' > \"\$stub\"
+    chmod +x \"\$stub\"
+    install_backend \"\$stub\" '' >/dev/null 2>&1
+"
+
+test "add_to_shell_rc follows the login shell, not a stray ~/.zshrc" bash -c "
+    source '$FUNC_TEST_SCRIPT' >/dev/null 2>&1
+    d=\$(mktemp -d)
+    : > \"\$d/.zshrc\"
+    : > \"\$d/.bashrc\"
+    HOME=\"\$d\"; SHELL=/bin/bash; export HOME SHELL
+    add_to_shell_rc '/opt/b4' >/dev/null 2>&1
+    ok=1
+    grep -q '/opt/b4' \"\$d/.bashrc\" && ! grep -q '/opt/b4' \"\$d/.zshrc\" && ok=0
+    rm -rf \"\$d\"
+    [[ \$ok -eq 0 ]]
+"
+
+test "add_to_shell_rc creates ~/.zshrc for zsh when no rc file exists" bash -c "
+    source '$FUNC_TEST_SCRIPT' >/dev/null 2>&1
+    d=\$(mktemp -d)
+    HOME=\"\$d\"; SHELL=/usr/bin/zsh; export HOME SHELL
+    add_to_shell_rc '/opt/b4' >/dev/null 2>&1
+    ok=1
+    grep -q '/opt/b4' \"\$d/.zshrc\" && ok=0
+    rm -rf \"\$d\"
+    [[ \$ok -eq 0 ]]
 "
 
 echo ""

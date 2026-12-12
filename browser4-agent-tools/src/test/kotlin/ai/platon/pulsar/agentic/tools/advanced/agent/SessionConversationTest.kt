@@ -381,6 +381,39 @@ class SessionConversationTest {
     }
 
     @Test
+    @DisplayName("folding the log keeps every session, however old: the history is not aged out")
+    fun foldingTheLogKeepsOldSessions(@TempDir dir: Path) {
+        val file = dir.resolve("agent-session-context.jsonl")
+        val store = requireNotNull(SessionConversationStore.open("old", 720, file))
+        val twoDaysAgo = System.currentTimeMillis() - 48 * 60 * 60_000L
+        store.save(
+            SessionSnapshot(
+                sessionId = "old",
+                updatedAt = twoDaysAgo,
+                taskCount = 1,
+                turns = listOf(SessionTurn(SessionConversation.TASK, "#1 old task")),
+                // Padded past the 4 MB fold threshold so this restore rewrites the file.
+                compressed = "x".repeat(5 * 1024 * 1024),
+            )
+        )
+
+        // The TTL still governs what the *next task* inherits ...
+        assertNull(store.restore(), "an expired conversation must not be inherited")
+
+        // ... but the fold that restore triggered must not delete the session itself.
+        assertEquals(
+            listOf("old"),
+            AgentSessionIndex.list(ttlMinutes = AgentSessionIndex.NO_TTL, persistencePath = file)
+                .map { it.sessionId },
+            "the sidebar lists history regardless of age",
+        )
+        assertTrue(
+            AgentSessionIndex.list(ttlMinutes = 720, persistencePath = file).isEmpty(),
+            "a caller that asks for the runner's window still sees it expire",
+        )
+    }
+
+    @Test
     @DisplayName("a session restores only its own conversation")
     fun theStoreIsPerSessionId(@TempDir dir: Path) {
         val store = storeFor(dir, sessionKey = "work")

@@ -3,7 +3,7 @@ name: browser4-coding
 title: "browser4-coding"
 tier: procedure
 description: "Create and validate Browser4 plugins, skills, JS scripts, and shell scripts; and develop Browser4 ITSELF (self-development): build modules, extract live skeletons, analyze impact, plan dev tasks, and check CDP pitfalls. Use when the user asks to write a Browser4 plugin or skill, write browser JS or build scripts, modify Browser4's own Kotlin/Rust code, or validate repo consistency."
-allowed-tools: coding.scaffold coding.scaffoldFlow coding.scaffoldFromExample coding.validate coding.write coding.read coding.replace coding.replaceRegex coding.editLines coding.insertAfter coding.revert coding.shell coding.mvnBuild coding.ktSymbols coding.ktReferences coding.ktInheritance coding.impact coding.moduleGraph coding.devTask coding.verify coding.trapCheck coding.protect coding.tokenStats coding.estimateTokens tab.eval tab.console
+allowed-tools: coding.scaffold coding.scaffoldFlow coding.scaffoldFromExample coding.validate coding.write coding.read coding.replace coding.replaceRegex coding.editLines coding.insertAfter coding.revert coding.shell coding.shellOutput coding.shellStatus coding.shellKill coding.shellWait coding.shellList coding.mvnBuild coding.ktSymbols coding.ktReferences coding.ktInheritance coding.impact coding.moduleGraph coding.devTask coding.verify coding.trapCheck coding.protect coding.tokenStats coding.estimateTokens tab.eval tab.console
 ---
 
 # browser4-coding
@@ -201,9 +201,9 @@ by the file system, the shell, the tool registry and the MCP direct-call path:
 
 Relations that hold regardless of preset:
 
-- `read-build`/`read` refuse file mutation at the file-system layer too (`write`, `append`,
-  `replace`, `replaceRegex`, `editLines`, `insertAfter`, `revert`, `delete`, `mkdir`, `copy`,
-  `move`) and refuse the mutating `coding.protect(path, on)` form; the listing form still works.
+- `read-build`/`read` refuse file mutation at the file-system layer too (`write` and its
+  `mode=append` form, `replace`, `replaceRegex`, `editLines`, `insertAfter`, `revert`, `delete`,
+  `mkdir`, `copy`, `move`) and refuse the mutating `coding.protect(path, on)` form; the listing form still works.
 - `.browser4` (the agent's own snapshots/checkpoints/worktrees) and `.github/workflows` are
   protected as whole subtrees; `VERSION`, `AGENTS.md`, `CLAUDE.md`, the root `pom.xml`, the BOM and
   `.github/workflows/ci.yml` are protected files. The **file tools** refuse to write them and the
@@ -223,17 +223,20 @@ Relations that hold regardless of preset:
 
 ## Shell & Filesystem Tools
 
-- `coding.shell(command, timeoutSeconds?, workingDir?)` — execute allowed dev commands (git/cargo/mvn/npm/python/...). The WHOLE command line is validated: every segment split on `&&` `||` `;` `|` `&`, every `$(...)`/backtick substitution, and every inline `sh -c "..."` / `pwsh -Command "..."` / `cmd /c ...` script body is checked for the same vetoes (blocked patterns, deny lists, credentials, protected writes, runtime). Windows launcher names normalize first (`mvnw.cmd` → `mvnw`), and a version-pinned interpreter folds onto its family (`python3.12` → `python3`, `pip3.13` → `pip3`, `python2.7` → `python`), so the verdict does not depend on which exact version the host happens to expose on `PATH`. An **inline body is a script, not a command line**, so the tier spelling does not judge it in any mode: `powershell -Command "Get-Content x"` runs as written (a shape the checker cannot decompose is handed to the platform shell verbatim in every mode too — there is no syntax gate); under `agent run --unrestricted` the command allow-list no longer applies to the command line either. `workingDir` may be the workspace, a mirrored module, the checkout those mirrors come from, or an `--add-dir` folder — a toolchain cache (`%TEMP%`, `~/.m2`, the JDK) is not a project directory and is refused.
-- File ops: `read`, `readLines`, `write`, `append`, `replace`, `replaceRegex`, `editLines`, `insertAfter`, `revert`, `delete`, `mkdir`, `copy`, `move`, `stat`, `diff` (myers/patience), `checksum`
+- `coding.shell(command, timeoutSeconds?, workingDir?, background?)` — execute allowed dev commands (git/cargo/mvn/npm/python/...). The WHOLE command line is validated: every segment split on `&&` `||` `;` `|` `&`, every `$(...)`/backtick substitution, and every inline `sh -c "..."` / `pwsh -Command "..."` / `cmd /c ...` script body is checked for the same vetoes (blocked patterns, deny lists, credentials, protected writes, runtime). Windows launcher names normalize first (`mvnw.cmd` → `mvnw`), and a version-pinned interpreter folds onto its family (`python3.12` → `python3`, `pip3.13` → `pip3`, `python2.7` → `python`), so the verdict does not depend on which exact version the host happens to expose on `PATH`. An **inline body is a script, not a command line**, so the tier spelling does not judge it in any mode: `powershell -Command "Get-Content x"` runs as written (a shape the checker cannot decompose is handed to the platform shell verbatim in every mode too — there is no syntax gate); under `agent run --unrestricted` the command allow-list no longer applies to the command line either. `workingDir` may be the workspace, a mirrored module, the checkout those mirrors come from, or an `--add-dir` folder — a toolchain cache (`%TEMP%`, `~/.m2`, the JDK) is not a project directory and is refused.
+- `coding.shell(script, scriptPath?, interpreter?, timeoutSeconds?, workingDir?)` — **write + run in one call** for multi-line or large scripts. The text is written through the coding file system (default `.b4scratch/shell-<id>.sh|.cmd`, which is scratch and not a deliverable; an explicit `scriptPath` is recorded like any write) and executed as a file, so every line runs and no command-line length limit applies. The extension picks the interpreter (`.sh`→sh, `.bash`→bash, `.py`→python, `.js`→node, `.ps1`→`pwsh -NoProfile -File`, `.bat/.cmd`→cmd on Windows); override with `interpreter`. `command` and `script` are mutually exclusive, and `scriptPath`/`interpreter` cannot be combined with `command`. A leading BOM is stripped, and on POSIX a CRLF script is normalized to LF before execution; on Windows a `.cmd`/`.bat` with non-ASCII text is refused (cmd.exe decodes batch files with the OEM code page — keep batch scripts ASCII-only or use another interpreter). An inline `command` over the platform limit (Windows ~7.5K, POSIX ~100K) or a Windows multi-line `command` is refused before anything runs and points here — `cmd.exe /c` used to run only the first line and still exit 0.
+- File ops: `read`, `readLines`, `write` (`mode="append"` appends), `replace`, `replaceRegex`, `editLines`, `insertAfter`, `revert`, `delete`, `mkdir`, `copy`, `move`, `stat`, `diff` (myers/patience), `checksum`
 - **Optimistic concurrency**: `coding.checksum(path)` returns `sha256:…`; pass it as `coding.write(path, content, expectedChecksum=…)` and a concurrent edit fails loudly instead of being overwritten. Write snapshots are persisted under `.browser4/coding-snapshots/`, so `coding.revert` still works after a backend restart.
 - **Provisioned agent workspace**: a coding-mode agent run (`browser4-cli agent run "<task>" --coding` — the coding mode is always requested explicitly, never auto-detected) gets the checkout mirrored into its scratch workspace before the first tool call — every `<module>` of the root pom is junctioned/symlinked and `pom.xml`/`mvnw`/`mvnw.cmd`/`.mvn`/`VERSION`/`ROOT.md` are copied (`WorkspaceMirror`), so Maven resolves modules from the first try and the agent never has to repair workspace topology itself.
 - **Resumable execution**: `coding.devTask(execute=true)` records a checkpoint per step under `.browser4/devtask-checkpoints/` and prints its id; after a crash/failure resume it with `coding.resumeDevTask(taskId="dt-…")` (CLI: `browser4-cli code resume <id>`) — completed steps are skipped and a failed isolated run continues inside the worktree it kept.
 - **Transactional workspace** (default, `-Dbrowser4.agent.workspace.isolation=worktree`): `coding.devTask(..., execute=true)` runs its steps inside a `git worktree` under `.browser4/worktrees/`, merges the change back only when every step succeeded, and otherwise discards the worktree — a failed task leaves the developer's working tree untouched. The run holds the checkout lock (`.git/b4-coding.lock`, the same one `agent run --coding` takes), so two dev-tasks — or a dev-task and a coding agent run — never merge into one checkout at the same time; a second one fails immediately naming the holder. A dev-task that is itself running inside an isolated worktree takes no second lock (its outer task owns the checkout).
 - Search: `glob`, `grep` (skip excluded dirs), `languages`
-- **Repo governance protection**: EVERY write path — write/append/replace/replaceRegex/editLines/insertAfter/copy/move/delete/revert — is BLOCKED for VERSION, AGENTS.md, CLAUDE.md, root pom.xml, browser4-dependencies/pom.xml (BOM), .github/workflows/ci.yml — do not try to work around this; ask the user for explicit intent instead. Add session-level protections with `coding.protect(path, on)`. Writes are atomic (temp file + move) and line-range edits preserve the file's CRLF/LF style.
+- **Repo governance protection**: EVERY write path — write (both modes)/replace/replaceRegex/editLines/insertAfter/copy/move/delete/revert — is BLOCKED for VERSION, AGENTS.md, CLAUDE.md, root pom.xml, browser4-dependencies/pom.xml (BOM), .github/workflows/ci.yml — do not try to work around this; ask the user for explicit intent instead. Add session-level protections with `coding.protect(path, on)`. Writes are atomic (temp file + move) and line-range edits preserve the file's CRLF/LF style.
 - `coding.runCode(language, code)` — sandboxed snippet execution (kotlin/js/python/bash)
 - LSP: `diagnostics(path)`, `symbols(pattern?)`, `references(path, symbol)`, `lspServers` — per-language servers (ts/js/py/rs), started on demand, requires the server installed; degrade gracefully when missing
 - `coding.tokenStats(reset?)` — per-method token usage of coding tool calls so far (calls/errors/input/output tokens, avg/max output); use to audit context-window consumption. `coding.estimateTokens(text)` — heuristic token count of any text before sending it.
+- **Background sessions** — `coding.shell(command, background=true)` returns `[session: devshell-N] state=RUNNING pid=… log=…` immediately instead of blocking; `timeoutSeconds` then bounds the process's lifetime (default 120, ceiling 3600) rather than one call. Poll it with `coding.shellOutput(sessionId, offset?)` (its header reports `bytes=<read>/<total>` and `nextOffset=`; pass that back as `offset` to get only new output — the first read also carries stderr and a `dropped=<n>B` note when the log cap was hit) and `coding.shellStatus(sessionId)` (state/exitCode/pid/duration/byte counts, no output). End it with `coding.shellKill(sessionId)` (kills the process tree; an already-finished session is answered, not killed again) or block on `coding.shellWait(sessionId, timeoutSeconds?)` (a timeout answers `RUNNING` and kills nothing). `coding.shellList()` shows every session. `background` requires `command` — a `script` runs to completion.
+- Session bounds (`-D` properties): `browser4.agent.shell.background.maxSeconds` (3600), `maxSessions` (8 concurrent RUNNING per shell), `logCapBytes` (8 MiB per stream under `<workspace>/.b4scratch/.shells/`), `retainMinutes` (60), `maxRetained` (64 finished sessions).
 
 ## Workflows
 
@@ -280,6 +283,23 @@ Relations that hold regardless of preset:
 7. coding.validate(type="repo-consistency") → governance still consistent
 8. coding.moduleGraph() → confirm no module-graph drift
 ```
+
+### Long-running commands (start → poll → stop)
+
+```
+1. coding.shell(command="mvn -pl browser4-rest -am test", timeoutSeconds=1800, background=true)
+   → "[session: devshell-1] state=RUNNING pid=… log=…" — returns at once
+2. coding.shellOutput(sessionId="devshell-1")             → status header + stdout tail, "nextOffset=…"
+3. coding.shellOutput(sessionId="devshell-1", offset=…)   → only output produced since step 2
+4. repeat 2–3 (coding.shellStatus is a cheap liveness check); a finished session reads
+   `state=COMPLETED exitCode=0`
+5. stop early with coding.shellKill(sessionId="devshell-1"), or block on
+   coding.shellWait(sessionId="devshell-1", timeoutSeconds=300) when you only need the result
+```
+
+Background is for commands that outlive one reasonable request (a full test suite, a dev server, a
+long build); keep the synchronous form for anything that finishes in a minute. `shellWait` does not
+kill on timeout — the answer stays `RUNNING` — so a slow command is never silently lost.
 
 ### Creating a Skill / JS Script / Build Script
 

@@ -1,10 +1,17 @@
 package ai.platon.pulsar.agentic.tools.builtin
 
+import ai.platon.pulsar.agentic.AgenticSession
 import ai.platon.pulsar.agentic.model.ToolCall
 import ai.platon.pulsar.agentic.tools.AgentToolManager
+import ai.platon.pulsar.agentic.tools.AnswerSource
+import ai.platon.pulsar.agentic.tools.UserQuestions
+import ai.platon.pulsar.common.config.VolatileConfig
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.DisplayName
@@ -293,5 +300,93 @@ class SystemToolExecutorTest {
     @DisplayName("domain property is system")
     fun domainPropertyIsSystem() {
         assertEquals("system", executor.domain)
+    }
+
+    /**
+     * Wire the mocked manager with a real per-task question queue and askUser config.
+     *
+     * The queue is real (not mocked): the interesting contract is the handshake between the
+     * blocking tool and an answer arriving from another thread, not the mock.
+     */
+    private fun stubAskUser(enabled: Boolean = true): UserQuestions {
+        val session = mockk<AgenticSession>(relaxed = true)
+        val config = mockk<VolatileConfig>(relaxed = true)
+        every { agentToolManager.session } returns session
+        every { session.sessionConfig } returns config
+        every { config.getBoolean(any(), any()) } returns enabled
+        every { config.getInt(any(), any()) } returns 300
+        val questions = UserQuestions("task-1")
+        every { agentToolManager.userQuestions } returns questions
+        return questions
+    }
+
+    private suspend fun awaitQuestion(questions: UserQuestions) = withTimeout(2_000) {
+        var pending = questions.pending()
+        while (pending == null) {
+            delay(1)
+            pending = questions.pending()
+        }
+        pending
+    }
+
+    @Test
+    @DisplayName("askUser returns the operator's answer as an ordinary tool result")
+    fun askUserReturnsAnswer() = runBlocking {
+        val questions = stubAskUser()
+        val asked = async { executor.askUser("Which city?") }
+        val pending = awaitQuestion(questions)
+
+        questions.answer(pending.questionId, "Shanghai", AnswerSource.CLI)
+
+        assertEquals("answered: Shanghai", asked.await())
+    }
+
+    @Test
+    @DisplayName("askUser times out as `not answered: timeout`, not as a failure")
+    fun askUserTimesOut() = runBlocking {
+        stubAskUser()
+        val tc = ToolCall(
+            domain = "system",
+            method = "askUser",
+            arguments = mutableMapOf("question" to "Which city?", "timeoutSeconds" to 1),
+        )
+
+        val text = executor.callFunctionOn(tc, executor).value
+
+        assertEquals("not answered: timeout", text)
+    }
+
+    @Test
+    @DisplayName("a second concurrent question is rejected, not queued")
+    fun askUserRejectsSecondQuestion() = runBlocking {
+        val questions = stubAskUser()
+        val first = async { executor.askUser("Which city?") }
+        awaitQuestion(questions)
+
+        assertEquals("rejected: a question is already pending", executor.askUser("Which date?"))
+
+        questions.expirePending(UserQuestions.REASON_TASK_CANCELLED)
+        assertEquals("not answered: task cancelled", first.await())
+    }
+
+    @Test
+    @DisplayName("askUser is rejected when disabled by config")
+    fun askUserDisabled() = runBlocking {
+        stubAskUser(enabled = false)
+
+        assertEquals("rejected: askUser is disabled", executor.askUser("Which city?"))
+    }
+
+    @Test
+    @DisplayName("askUser outside a task reports that there is no queue instead of hanging")
+    fun askUserWithoutTask() = runBlocking {
+        val session = mockk<AgenticSession>(relaxed = true)
+        val config = mockk<VolatileConfig>(relaxed = true)
+        every { agentToolManager.session } returns session
+        every { session.sessionConfig } returns config
+        every { config.getBoolean(any(), any()) } returns true
+        every { agentToolManager.userQuestions } returns null
+
+        assertEquals("not answered: no active task", executor.askUser("Which city?"))
     }
 }

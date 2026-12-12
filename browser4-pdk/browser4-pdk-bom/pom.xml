@@ -21,7 +21,7 @@
 
     <groupId>ai.platon.pulsar</groupId>
     <artifactId>browser4-pdk-bom</artifactId>
-    <version>4.17.5-SNAPSHOT</version>
+    <version>4.17.7-SNAPSHOT</version>
     <packaging>pom</packaging>
 
     <name>Browser4 PDK BOM</name>
@@ -67,6 +67,32 @@
     <dependencyManagement>
         <dependencies>
 
+            <!-- Explicit entries: they must outrank spring-boot-dependencies (imported first
+                 below), which pins kotlinx-coroutines to a version without runBlockingK —
+                 Ktor 3.5.1 calls it. Keep in lock-step with browser4-dependencies'
+                 kotlin.coroutine.version. Both the platform artifact and its -jvm body are
+                 managed: spring manages each of them separately. -->
+            <dependency>
+                <groupId>org.jetbrains.kotlinx</groupId>
+                <artifactId>kotlinx-coroutines-core</artifactId>
+                <version>1.11.0</version>
+            </dependency>
+            <dependency>
+                <groupId>org.jetbrains.kotlinx</groupId>
+                <artifactId>kotlinx-coroutines-core-jvm</artifactId>
+                <version>1.11.0</version>
+            </dependency>
+            <dependency>
+                <groupId>org.jetbrains.kotlinx</groupId>
+                <artifactId>kotlinx-coroutines-jdk8</artifactId>
+                <version>1.11.0</version>
+            </dependency>
+            <dependency>
+                <groupId>org.jetbrains.kotlinx</groupId>
+                <artifactId>kotlinx-coroutines-slf4j</artifactId>
+                <version>1.11.0</version>
+            </dependency>
+
             <!-- ============================================================
                  External BOM imports (order matters for version precedence)
                  ============================================================ -->
@@ -89,18 +115,24 @@
                 <scope>import</scope>
             </dependency>
 
+            <!-- Must match browser4-dependencies' browser4-base.version: plugins are loaded
+                 into the bundle's classpath, so compiling against an older base than the
+                 runtime produces NoSuchMethodError (e.g. PulsarBrowser's second constructor
+                 parameter changed from RemoteChrome to ChromeService in 4.11.x). -->
             <dependency>
                 <groupId>ai.platon.pulsar</groupId>
                 <artifactId>pulsar-bom</artifactId>
-                <version>4.9.5</version>
+                <version>4.11.36</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
 
+            <!-- Must match browser4-dependencies' kotlin.coroutine.version: Ktor 3.5.1 calls
+                 runBlockingK, which only exists from 1.11.0 on. -->
             <dependency>
                 <groupId>org.jetbrains.kotlinx</groupId>
                 <artifactId>kotlinx-coroutines-bom</artifactId>
-                <version>1.10.2</version>
+                <version>1.11.0</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
@@ -112,25 +144,25 @@
             <dependency>
                 <groupId>ai.platon.pulsar</groupId>
                 <artifactId>browser4-common</artifactId>
-                <version>4.17.5-SNAPSHOT</version>
+                <version>4.17.7-SNAPSHOT</version>
             </dependency>
 
             <dependency>
                 <groupId>ai.platon.pulsar</groupId>
                 <artifactId>browser4-browser</artifactId>
-                <version>4.17.5-SNAPSHOT</version>
+                <version>4.17.7-SNAPSHOT</version>
             </dependency>
 
             <dependency>
                 <groupId>ai.platon.pulsar</groupId>
                 <artifactId>browser4-behavior-api</artifactId>
-                <version>4.17.5-SNAPSHOT</version>
+                <version>4.17.7-SNAPSHOT</version>
             </dependency>
 
             <dependency>
                 <groupId>ai.platon.pulsar</groupId>
                 <artifactId>browser4-skeleton</artifactId>
-                <version>4.17.5-SNAPSHOT</version>
+                <version>4.17.7-SNAPSHOT</version>
             </dependency>
 
             <!-- ============================================================
@@ -140,7 +172,7 @@
             <dependency>
                 <groupId>ai.platon.pulsar</groupId>
                 <artifactId>browser4-protocol</artifactId>
-                <version>4.17.5-SNAPSHOT</version>
+                <version>4.17.7-SNAPSHOT</version>
             </dependency>
 
             <!-- An edition plugin that replaces browser stealth / interaction humanization
@@ -148,31 +180,31 @@
             <dependency>
                 <groupId>ai.platon.pulsar</groupId>
                 <artifactId>browser4-behavior-default</artifactId>
-                <version>4.17.5-SNAPSHOT</version>
+                <version>4.17.7-SNAPSHOT</version>
             </dependency>
 
             <dependency>
                 <groupId>ai.platon.pulsar</groupId>
                 <artifactId>browser4-behavior-ghostcursor</artifactId>
-                <version>4.17.5-SNAPSHOT</version>
+                <version>4.17.6-SNAPSHOT</version>
             </dependency>
 
             <dependency>
                 <groupId>ai.platon.pulsar</groupId>
                 <artifactId>browser4-agentic</artifactId>
-                <version>4.17.5-SNAPSHOT</version>
+                <version>4.17.7-SNAPSHOT</version>
             </dependency>
 
             <dependency>
                 <groupId>ai.platon.pulsar</groupId>
                 <artifactId>browser4-agent-tools</artifactId>
-                <version>4.17.5-SNAPSHOT</version>
+                <version>4.17.7-SNAPSHOT</version>
             </dependency>
 
             <dependency>
                 <groupId>ai.platon.pulsar</groupId>
                 <artifactId>browser4-boot</artifactId>
-                <version>4.17.5-SNAPSHOT</version>
+                <version>4.17.7-SNAPSHOT</version>
             </dependency>
 
             <!-- ============================================================

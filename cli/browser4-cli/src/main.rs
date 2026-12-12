@@ -39,6 +39,7 @@ mod agent_interactive;
 mod agent_result;
 mod agent_supervise;
 mod agent_trace;
+mod agent_waiting;
 mod timing;
 mod terminal;
 
@@ -74,6 +75,7 @@ use http::{
     clear_all_crawls, clear_crawls, close_swarm_session, crawl_request_timeout,
     get_command_result, get_command_status, get_crawl_result, get_crawl_status,
     get_swarm_batch_status, get_swarm_result, get_swarm_status, is_stale_session_error, make_client,
+    post_command_answer,
     resume_crawl, submit_crawl, submit_plain_command,
     submit_plain_command_with_options, submit_swarm_payload,
     submit_swarm_query, CallToolResult,
@@ -602,6 +604,10 @@ fn no_snapshot_commands() -> HashSet<&'static str> {
         "code-diff",
         "code-changes",
         "code-shell",
+        "code-shell-output",
+        "code-shell-status",
+        "code-shell-kill",
+        "code-shell-wait",
         "code-scaffold",
         "code-validate",
         "code-mvn",
@@ -1412,11 +1418,15 @@ fn build_open_session_request(capabilities: Option<Value>, session_name: Option<
 /// for a concrete endpoint. The backend compares it with the product the
 /// endpoint reports and refuses a mismatch **before** binding anything, so a
 /// channel that resolves the other family leaves no session or claimed tab.
+///
+/// `cdp_format` carries an explicit `--cdp-format` choice; `None` omits the
+/// field so the backend keeps inferring the socket kind from the path.
 fn build_attach_browser_params(
     cdp_endpoint: &str,
     session_id: Option<&str>,
     channel: Option<&str>,
     create_tab: bool,
+    cdp_format: Option<CdpFormat>,
 ) -> Value {
     let requested = session_id
         .map(str::trim)
@@ -1431,6 +1441,11 @@ fn build_attach_browser_params(
     }
     if create_tab {
         params["createTab"] = json!(true);
+    }
+    // Only an explicit choice is sent: the default inference must keep working
+    // against a backend that does not know the field yet.
+    if let Some(format) = cdp_format {
+        params["cdpFormat"] = json!(format.as_str());
     }
     params
 }
@@ -1686,7 +1701,8 @@ where
         .unwrap_or(false);
         if !ready {
             cli_println!(
-                "Detected stale extension session {} — attempting automatic reconnect...",
+                "Detected idle extension relay on session {} (the MV3 service worker sleeps when \
+                 inactive) — attempting automatic reconnect...",
                 session_id
             );
             let channel = state.browser_channel.clone();
@@ -2130,7 +2146,8 @@ async fn resolve_attached_session_id(
     // workflows stay alive.
     if state.kind == crate::state::SessionKind::ExtensionAttached {
         cli_println!(
-            "Detected stale extension session {} — attempting automatic reconnect...",
+            "Detected idle extension relay on session {} (the MV3 service worker sleeps when \
+                 inactive) — attempting automatic reconnect...",
             attached_id
         );
         let channel = state.browser_channel.clone();
@@ -2162,16 +2179,109 @@ async fn resolve_attached_session_id(
 // Attach command
 // ---------------------------------------------------------------------------
 
+/// How a `--cdp ws(s)://…` value is classified — `attach --cdp-format`.
+///
+/// The path alone cannot tell a hosted provider's browser-level socket from a
+/// page-level one: providers hand out browser-level sockets under their own
+/// routes (`wss://provider.example/browser-run?token=…`) instead of Chrome's
+/// `/devtools/browser/<uuid>`. [Browser] and [Page] let the caller state the
+/// answer instead of leaving it to the path heuristic in [Auto].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CdpFormat {
+    /// Infer from the path: `/devtools/browser/…` is a browser-level socket,
+    /// everything else is a host:port hint for `GET /json` discovery.
+    Auto,
+    /// Drive the value as a browser-level socket, verbatim — path and query
+    /// credential preserved.
+    Browser,
+    /// Treat it as a page-level socket: reduce to host:port and discover page
+    /// targets over `GET /json`.
+    Page,
+}
+
+impl CdpFormat {
+    /// Parse the `--cdp-format` value; anything but the three documented words
+    /// is refused so a typo cannot silently mean `auto`.
+    fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Ok(CdpFormat::Auto),
+            "browser" => Ok(CdpFormat::Browser),
+            "page" => Ok(CdpFormat::Page),
+            other => Err(format!(
+                "Invalid --cdp-format: {other}\n\
+                 Accepted values: auto (infer from the URL path), browser (drive the WebSocket as a \
+                 browser-level socket, path and query preserved), page (reduce it to host:port and \
+                 discover pages over GET /json)."
+            )),
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            CdpFormat::Auto => "auto",
+            CdpFormat::Browser => "browser",
+            CdpFormat::Page => "page",
+        }
+    }
+}
+
+/// Whether `raw` is a WebSocket URL (the only input `--cdp-format` refines).
+fn is_ws_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed.starts_with("ws://") || trimmed.starts_with("wss://")
+}
+
+/// Whether a `ws(s)://` value must be driven over its own socket rather than
+/// reduced to host:port for HTTP discovery.
+fn drives_over_socket(raw: &str, format: CdpFormat) -> bool {
+    if !is_ws_url(raw) {
+        return false;
+    }
+    match format {
+        CdpFormat::Browser => true,
+        CdpFormat::Page => false,
+        CdpFormat::Auto => is_browser_level_ws_url(raw),
+    }
+}
+
+/// The hint appended to a failed CDP attach whose WebSocket URL was classified
+/// by path alone.
+///
+/// A hosted provider's browser-level socket usually lives under its own route
+/// (`wss://provider/browser-run?token=…`), which the path heuristic reads as a
+/// page-level socket: the URL is reduced to its host:port and probed over HTTP,
+/// so the attach fails with a timeout that says nothing about the real cause.
+/// Naming the flag turns that dead end into one command.
+fn opaque_browser_socket_hint(raw: Option<&str>, format: CdpFormat) -> Option<String> {
+    if format != CdpFormat::Auto {
+        return None;
+    }
+    let raw = raw?.trim();
+    if !is_ws_url(raw) || raw.contains("/devtools/") {
+        return None;
+    }
+    Some(format!(
+        "Hint: '{raw}' is a WebSocket URL without Chrome's /devtools/browser/<id> path, so it was \
+         treated as a page-level socket and reduced to its host:port for HTTP discovery. If it is \
+         your provider's browser-level socket, attach over it explicitly: \
+         browser4-cli attach --cdp '{raw}' --cdp-format browser"
+    ))
+}
+
 /// Resolve a `--cdp` argument value to a CDP HTTP endpoint URL.
 ///
 /// Accepts:
 /// - HTTP/HTTPS URL (passes through unchanged)
-/// - WebSocket URL (`ws://` / `wss://`) — extracts host:port as HTTP
+/// - WebSocket URL (`ws://` / `wss://`) — a browser-level socket passes through
+///   untouched; a page-level one extracts host:port as HTTP(S)
 /// - Bare port number (e.g. `"9222"`) — becomes `http://localhost:9222`
 /// - `host:port` (e.g. `"localhost:9222"`) — becomes `http://host:port`
 /// - Channel name (e.g. `"chrome"`, `"msedge"`) — resolved via process
 ///   scanning and port probing
-fn resolve_cdp_endpoint(raw: &str) -> Result<String, String> {
+///
+/// `format` decides how a WebSocket value is classified (see [CdpFormat]); it
+/// is what makes a hosted provider's opaque browser-level socket attachable.
+fn resolve_cdp_endpoint(raw: &str, format: CdpFormat) -> Result<String, String> {
     // Callers trim the `--cdp` value, but the resolver is total on its own too:
     // a padded URL must not fall through to the channel-name branch.
     let raw = raw.trim();
@@ -2186,21 +2296,23 @@ fn resolve_cdp_endpoint(raw: &str) -> Result<String, String> {
     // through untouched. Page-level sockets still reduce to their host:port,
     // where page targets are resolved over GET /json as before.
     if raw.starts_with("ws://") || raw.starts_with("wss://") {
-        if is_browser_level_ws_url(raw) {
-            return Ok(raw.trim().to_string());
+        if drives_over_socket(raw, format) {
+            return Ok(raw.to_string());
         }
-        // Strip the scheme prefix
-        let after_scheme = if raw.starts_with("ws://") {
-            raw.strip_prefix("ws://").unwrap()
+        // A `wss://` endpoint speaks TLS, so its discovery endpoint is `https://`.
+        // Mapping it to `http://` probed the plain-HTTP port of a TLS service and
+        // only ever timed out.
+        let (scheme, after_scheme) = if raw.starts_with("ws://") {
+            ("http", raw.strip_prefix("ws://").unwrap())
         } else {
-            raw.strip_prefix("wss://").unwrap()
+            ("https", raw.strip_prefix("wss://").unwrap())
         };
         // Strip path (everything after the first '/')
         let host_port = after_scheme.split('/').next().unwrap_or(after_scheme);
         if host_port.contains(':') {
-            return Ok(format!("http://{host_port}"));
+            return Ok(format!("{scheme}://{host_port}"));
         }
-        return Ok(format!("http://{host_port}:9222"));
+        return Ok(format!("{scheme}://{host_port}:9222"));
     }
 
     // Bare port number
@@ -2378,10 +2490,39 @@ fn resolve_extension_id_from(
 /// requested family comes first, and a directory is listed once.
 fn unpacked_extension_roots(channel: Option<&str>) -> Vec<std::path::PathBuf> {
     let edge_first = is_edge_channel(channel);
+    let scanned = scan_extension_roots();
+    extension_scan_roots(
+        scanned.edge_running,
+        scanned.chrome_running,
+        scanned.other_running,
+        scanned.chrome_root,
+        scanned.edge_root,
+        edge_first,
+    )
+}
 
+/// Family-classified user-data directories, collected once for every extension
+/// probe on this machine.
+///
+/// Scanning browser command lines is the expensive part, so
+/// [extension_installed_channels] (which family actually has the extension) and
+/// [unpacked_extension_roots] (the scan order for one family) share this.
+struct ExtensionScanRoots {
+    edge_running: Vec<std::path::PathBuf>,
+    chrome_running: Vec<std::path::PathBuf>,
+    other_running: Vec<std::path::PathBuf>,
+    chrome_root: Option<std::path::PathBuf>,
+    edge_root: Option<std::path::PathBuf>,
+    /// Whether a process of that family was seen at all.
+    chrome_process_running: bool,
+    edge_process_running: bool,
+}
+
+fn scan_extension_roots() -> ExtensionScanRoots {
     // Classify the running browsers by FAMILY, not by the order the OS happens
-    // to enumerate them. An unpacked extension gets a path-derived id, so a
-    // Chrome profile scanned first contributed Chrome's id to an
+    // to enumerate them. An extension loaded from a directory (or the store's
+    // path-derived sibling) can carry a different id per profile, so a Chrome
+    // profile scanned first contributed Chrome's id to an
     // `attach --extension msedge` run: Edge then opened a `chrome-extension://`
     // page for an extension it does not have, and the attach timed out.
     //
@@ -2390,17 +2531,26 @@ fn unpacked_extension_roots(channel: Option<&str>) -> Vec<std::path::PathBuf> {
     let mut edge_dirs: Vec<std::path::PathBuf> = Vec::new();
     let mut chrome_dirs: Vec<std::path::PathBuf> = Vec::new();
     let mut other_dirs: Vec<std::path::PathBuf> = Vec::new();
-    for line in crate::daemon::browser_processes_command_lines(&[
+    let lines = crate::daemon::browser_processes_command_lines(&[
         "msedge",
         "chrome",
         "microsoft edge",
         "microsoft-edge",
-    ]) {
-        let dirs = crate::daemon::parse_user_data_dirs_from_line(&line);
+    ]);
+    let mut chrome_process_running = false;
+    let mut edge_process_running = false;
+    for line in &lines {
+        let family = crate::daemon::browser_family_of_process_line(line);
+        match family {
+            Some("edge") => edge_process_running = true,
+            Some("chrome") => chrome_process_running = true,
+            _ => {}
+        }
+        let dirs = crate::daemon::parse_user_data_dirs_from_line(line);
         if dirs.is_empty() {
             continue;
         }
-        let bucket = match crate::daemon::browser_family_of_process_line(&line) {
+        let bucket = match family {
             Some("edge") => &mut edge_dirs,
             Some("chrome") => &mut chrome_dirs,
             _ => &mut other_dirs,
@@ -2413,14 +2563,73 @@ fn unpacked_extension_roots(channel: Option<&str>) -> Vec<std::path::PathBuf> {
     }
 
     let (chrome_root, edge_root) = conventional_user_data_roots();
-    extension_scan_roots(
-        edge_dirs,
-        chrome_dirs,
-        other_dirs,
+    ExtensionScanRoots {
+        edge_running: edge_dirs,
+        chrome_running: chrome_dirs,
+        other_running: other_dirs,
         chrome_root,
         edge_root,
-        edge_first,
+        chrome_process_running,
+        edge_process_running,
+    }
+}
+
+/// Browser channels whose profiles actually hold the Browser4 Extension, the
+/// best candidate first.
+///
+/// A bare `attach --extension` used to open the connect page in Chrome simply
+/// because Chrome is the first channel tried. On a machine where only Edge had
+/// the extension, that produced a session whose relay never answered and an
+/// error that read like "the extension is not installed" — while Edge was one
+/// `--extension msedge` away. Preferring a family that has the extension fixes
+/// the default, and naming both in the timeout makes the next step explicit.
+///
+/// Only the stable channels are returned: the extension is exercised in
+/// Chrome/Edge, and `unpacked_extension_roots` cannot tell a Beta profile from
+/// the stable one.
+fn extension_installed_channels() -> Vec<&'static str> {
+    let roots = scan_extension_roots();
+    let chrome_installed = {
+        let mut scanned = roots.chrome_running.clone();
+        scanned.extend(roots.chrome_root.clone());
+        find_browser4_extension(&scanned).is_some()
+    };
+    let edge_installed = {
+        let mut scanned = roots.edge_running.clone();
+        scanned.extend(roots.edge_root.clone());
+        find_browser4_extension(&scanned).is_some()
+    };
+
+    installed_channel_order(
+        chrome_installed,
+        edge_installed,
+        roots.chrome_process_running,
+        roots.edge_process_running,
     )
+}
+
+/// Order in which a bare `attach --extension` should try families that have the
+/// extension: a browser the user is running now outranks one that merely has it
+/// installed, and Chrome keeps its historic precedence when that does not
+/// decide.
+fn installed_channel_order(
+    chrome_installed: bool,
+    edge_installed: bool,
+    chrome_running: bool,
+    edge_running: bool,
+) -> Vec<&'static str> {
+    match (chrome_installed, edge_installed) {
+        (false, false) => Vec::new(),
+        (true, false) => vec!["chrome"],
+        (false, true) => vec!["msedge"],
+        (true, true) => {
+            if edge_running && !chrome_running {
+                vec!["msedge", "chrome"]
+            } else {
+                vec!["chrome", "msedge"]
+            }
+        }
+    }
 }
 
 /// Compose the scan order for a locally loaded extension: the requested
@@ -2544,6 +2753,13 @@ fn browser_extension_profiles(root: &std::path::Path) -> Vec<std::path::PathBuf>
 }
 
 /// The Browser4 Extension ID recorded in one browser profile, if any.
+///
+/// The recorded `path` is absolute for a *Load unpacked* extension, but the Web
+/// Store / Edge Add-ons installs record it **relative to the profile's
+/// `Extensions` directory** (`<id>/<version>_0`). Requiring an absolute path
+/// silently skipped every store install, which is how `discover` reported
+/// `EXTENSION=No` for an Edge that had the extension right there — and how a
+/// bare `attach --extension` fell back to Chrome, where the relay did not exist.
 fn browser4_extension_id_in_profile(profile: &std::path::Path) -> Option<String> {
     for prefs_file in ["Secure Preferences", "Preferences"] {
         let preferences = profile.join(prefs_file);
@@ -2567,8 +2783,14 @@ fn browser4_extension_id_in_profile(profile: &std::path::Path) -> Option<String>
             if path_str.is_empty() || id.len() != 32 {
                 continue;
             }
-            let path = std::path::PathBuf::from(path_str);
-            if !path.is_absolute() || !path.is_dir() {
+            let recorded = std::path::PathBuf::from(path_str);
+            let path = if recorded.is_absolute() {
+                recorded
+            } else {
+                // `<profile>/Extensions/<id>/<version>_0` — the store layout.
+                profile.join("Extensions").join(recorded)
+            };
+            if !path.is_dir() {
                 continue;
             }
             let manifest_ok = std::fs::read_to_string(path.join("manifest.json"))
@@ -2609,7 +2831,10 @@ fn stale_attach_message(state: &CliState, attached_id: &str) -> String {
             "\n\nNote: Navigating to chrome:// internal pages \
              (chrome://version, chrome://settings, etc.) may \
              cause the extension connection to drop. After such \
-             navigation, re-attach with `attach --extension`.",
+             navigation, re-attach with `attach --extension`.\n\
+             An MV3 service worker that sleeps when idle also drops the relay; \
+             that case reconnects automatically, so this message means the \
+             reconnect did not succeed.",
         );
     }
     msg
@@ -2663,12 +2888,22 @@ async fn auto_reattach_extension(
         return ExtensionReconnect::Unavailable;
     };
 
+    // A session recorded before the connected family was known names no
+    // channel; the reconnect page then has to go to a browser that actually has
+    // the extension, exactly like a bare `attach --extension`.
+    let detected_channel: Option<&'static str> = if channel.is_none() {
+        extension_installed_channels().into_iter().next()
+    } else {
+        None
+    };
+    let page_channel: Option<&str> = channel.or(detected_channel);
+
     let client_info = json!({"name": "browser4-cli"}).to_string();
     let client_encoded = urlencoding::encode(&client_info);
     let ws_encoded = urlencoding::encode(&ws_endpoint);
     let mut connect_url = format!(
         "chrome-extension://{}/connect.html?mcpRelayUrl={}&client={}",
-        resolve_browser4_extension_id(channel),
+        resolve_browser4_extension_id(page_channel),
         ws_encoded,
         client_encoded,
     );
@@ -2680,13 +2915,13 @@ async fn auto_reattach_extension(
             connect_url.push_str(&urlencoding::encode(&token));
         }
     }
-    if !open_url_in_browser(&connect_url, channel) {
+    if !open_url_in_browser(&connect_url, page_channel) {
         // The reattach is best effort, but the user has to open the page in the
         // right browser — silently polling a page nobody opened wastes 30s and
         // can let the OTHER browser's extension reconnect underneath them.
         eprintln!(
             "⚠  Could not open the extension connect page in {} — open it there to reconnect:",
-            channel_browser_label(channel)
+            channel_browser_label(page_channel)
         );
         eprintln!("  {connect_url}");
     }
@@ -2896,6 +3131,46 @@ fn validate_create_tab_flag(
     Ok(())
 }
 
+/// Reject `attach --cdp-format` where it cannot mean what it says.
+///
+/// The flag overrides how a WebSocket value is classified (`browser` = drive it
+/// over the socket, `page` = reduce it to host:port). It refines a WebSocket
+/// `--cdp` value only: a channel name, an `http(s)://` endpoint and a bare port
+/// are already unambiguous, and the extension transport has no CDP socket at
+/// all — accepting the flag there would look like it changed something.
+fn validate_cdp_format_flag(
+    cdp_format: Option<CdpFormat>,
+    cdp_raw: Option<&str>,
+    ext_raw: Option<&str>,
+) -> Result<(), String> {
+    let Some(format) = cdp_format else {
+        return Ok(());
+    };
+    if ext_raw.is_some() {
+        return Err(
+            "--cdp-format applies to --cdp only: the extension transport is not a CDP socket, so \
+             there is nothing to classify."
+                .to_string(),
+        );
+    }
+    let Some(raw) = cdp_raw else {
+        return Err(
+            "--cdp-format requires --cdp <ws-url>: it only says how a WebSocket endpoint is \
+             classified."
+                .to_string(),
+        );
+    };
+    if !is_ws_url(raw) {
+        return Err(format!(
+            "--cdp-format {} applies to a WebSocket endpoint only (got --cdp {raw}).\n\
+             A channel name, an http(s):// endpoint and a bare port are already unambiguous — drop \
+             --cdp-format, or pass the provider's ws:// / wss:// URL instead.",
+            format.as_str()
+        ));
+    }
+    Ok(())
+}
+
 /// `attach --list`: enumerate the local browsers started with
 /// `--remote-debugging-port`.
 ///
@@ -2906,7 +3181,7 @@ fn validate_create_tab_flag(
 fn handle_attach_list(parsed_args: &HashMap<String, Value>) -> Result<(), String> {
     // `--list` describes the machine, not a connection: silently ignoring a
     // transport flag next to it would be the very confusion this command fixes.
-    for flag in ["cdp", "endpoint", "extension"] {
+    for flag in ["cdp", "endpoint", "extension", "cdp-format"] {
         if parsed_args.get(flag).is_some() {
             return Err(format!(
                 "attach --list does not combine with --{flag}: it only enumerates the local \
@@ -3032,6 +3307,15 @@ async fn handle_attach(
         .and_then(|value| value.as_bool())
         .unwrap_or(false);
 
+    // --cdp-format: the caller's explicit classification of a WebSocket --cdp
+    // value. Needed because the path heuristic cannot tell a hosted provider's
+    // browser-level socket (`wss://provider/browser-run?token=…`) from a
+    // page-level one; without it such a URL was reduced to its host:port and
+    // probed over HTTP, which only ever timed out.
+    let cdp_format: Option<CdpFormat> = attach_option_value(parsed_args, "cdp-format")
+        .map(|raw| CdpFormat::parse(&raw))
+        .transpose()?;
+
     // The channel explicitly named by `--extension <channel>` (bare
     // `--extension` names none). Validated right here so a typo cannot silently
     // behave like a chrome request.
@@ -3069,6 +3353,8 @@ async fn handle_attach(
     // alone only switches servers — accepting the flag there would look like it
     // did something.
     validate_create_tab_flag(create_tab, cdp_raw, ext_raw.as_deref())?;
+
+    validate_cdp_format_flag(cdp_format, cdp_raw, ext_raw.as_deref())?;
 
     let effective_base_url = if let Some(endpoint) = endpoint_override {
         if !endpoint.starts_with("http://") && !endpoint.starts_with("https://") {
@@ -3112,7 +3398,18 @@ async fn handle_attach(
         // Already validated above: --extension never coexists with --cdp or
         // --endpoint, and a named channel is a known browser channel.
         let channel = requested_extension_channel.clone();
-        let extension_id = resolve_browser4_extension_id(channel.as_deref());
+
+        // Which families actually have the extension installed. A bare
+        // `--extension` must open the connect page in one of THOSE: Chrome-first
+        // opened it in a browser without the extension while the only working
+        // relay sat in Edge, and the timeout then read like "the extension is
+        // missing".
+        let installed_channels = extension_installed_channels();
+        let detected_channel: Option<&'static str> = installed_channels.first().copied();
+        // The requested channel wins; otherwise the detected family decides both
+        // the extension id's scan order and the browser that opens the page.
+        let page_channel: Option<&str> = channel.as_deref().or(detected_channel);
+        let extension_id = resolve_browser4_extension_id(page_channel);
 
         let mut attach_params = json!({ "extension": true });
         if let Some(ref ch) = channel {
@@ -3184,31 +3481,38 @@ async fn handle_attach(
         cli_println!(
             "Relay endpoint: {} (browser channel: {}, extension: {})",
             ws_endpoint,
-            channel.as_deref().unwrap_or("default"),
+            page_channel.unwrap_or("default"),
             extension_id
         );
 
         // Open the connect page in the browser the channel names. Without a
-        // channel Chrome, then Edge, then the OS default handler is used — the
+        // channel the family whose profile holds the extension is used (falling
+        // back to Chrome, then Edge, then the OS default handler) — the
         // extension that answers then decides, and the verified family is
         // recorded below.
         if has_token {
             cli_println!("Using BROWSER4_EXTENSION_TOKEN for automatic approval.");
         }
-        let opened = open_url_in_browser(&connect_url, channel.as_deref());
+        let opened = open_url_in_browser(&connect_url, page_channel);
         if opened {
-            match channel.as_deref() {
-                Some(ch) => cli_println!(
+            match (channel.as_deref(), page_channel) {
+                (Some(ch), _) => cli_println!(
                     "Opened the extension connect page in {} ({}).",
                     channel_browser_label(Some(ch)),
                     ch
                 ),
-                None => cli_println!(
+                (None, Some(ch)) => cli_println!(
+                    "Opened the extension connect page in {} ({}) — the Browser4 Extension is \
+                     installed in that browser's profile.",
+                    channel_browser_label(Some(ch)),
+                    ch
+                ),
+                (None, None) => cli_println!(
                     "Opened the extension connect page — approve the connection in the browser \
                      that shows it."
                 ),
             }
-        } else if let Some(ch) = channel.as_deref() {
+        } else if let Some(ch) = page_channel {
             // Never claim the page was opened when the requested browser could
             // not be launched: the user has to open it in THAT browser, or the
             // extension in another browser answers first and the session ends
@@ -3232,26 +3536,23 @@ async fn handle_attach(
         loop {
             let elapsed = poll_start.elapsed();
             if elapsed >= timeout {
-                let where_to_approve = match channel.as_deref() {
+                let diagnosis = extension_timeout_diagnosis(page_channel, &installed_channels);
+                let retry_line = match extension_retry_channel(page_channel, &installed_channels)
+                {
                     Some(ch) => format!(
-                        "The Browser4 Extension must be installed and enabled in {} — the connect \
-                         page printed above has to be opened in that browser.",
-                        channel_browser_label(Some(ch))
+                        "Session {session_id} is still pending — re-run \
+                         `browser4-cli attach --extension {ch}` to try again."
                     ),
-                    None => "Make sure the Browser4 Chrome Extension is installed and enabled in \
-                             the browser where you approved the connection."
-                        .to_string(),
+                    None => format!(
+                        "Session {session_id} is still pending; install the extension, then re-run \
+                         `browser4-cli attach --extension`."
+                    ),
                 };
                 return Err(format!(
-                    "Timed out waiting for the extension to connect after {:.0}s.\n{}\n\
-                     Session {} is still pending — re-run `attach --extension{}` to try again.",
+                    "Timed out waiting for the extension to connect after {:.0}s.\n{}\n{}",
                     elapsed.as_secs(),
-                    where_to_approve,
-                    session_id,
-                    channel
-                        .as_deref()
-                        .map(|ch| format!(" {ch}"))
-                        .unwrap_or_default()
+                    diagnosis,
+                    retry_line
                 ));
             }
 
@@ -3431,17 +3732,28 @@ async fn handle_attach(
     // Resolve the CDP endpoint — channel-name resolution uses blocking I/O
     // (process scanning, port probing via reqwest::blocking) and must run
     // outside the tokio async context to avoid runtime-drop panics.
+    let effective_format = cdp_format.unwrap_or(CdpFormat::Auto);
     let cdp_endpoint = if let Some(raw) = cdp_raw {
-        if is_browser_level_ws_url(raw) {
+        if drives_over_socket(raw, effective_format) {
             cli_println!(
                 "Attaching over the browser-level WebSocket: page targets are discovered with \
                  Target.getTargets on that socket (no /json discovery needed)."
             );
         }
         let raw_owned = raw.to_string();
-        let resolved = tokio::task::spawn_blocking(move || resolve_cdp_endpoint(&raw_owned))
-            .await
-            .map_err(|e| format!("CDP endpoint resolution failed: {e}"))?;
+        let resolved = tokio::task::spawn_blocking(move || {
+            let endpoint = resolve_cdp_endpoint(&raw_owned, effective_format)?;
+            // A bare port normally means HTTP discovery. Chrome's built-in
+            // remote debugging publishes only a browser-level socket and 404s on
+            // `/json`, so upgrade that case to the socket instead of leaving the
+            // user with an endpoint that fails every request.
+            Ok::<String, String>(match raw_owned.trim().parse::<u16>() {
+                Ok(port) => daemon::upgrade_explicit_port_endpoint(port, endpoint),
+                Err(_) => endpoint,
+            })
+        })
+        .await
+        .map_err(|e| format!("CDP endpoint resolution failed: {e}"))?;
         resolved?
     } else {
         return Err(
@@ -3515,9 +3827,21 @@ async fn handle_attach(
         Some(requested_session_id),
         requested_cdp_channel.as_deref(),
         create_tab,
+        // Only a user-chosen format is forwarded; "auto" stays implicit so an
+        // older backend keeps its own inference.
+        cdp_format.filter(|format| *format != CdpFormat::Auto),
     );
 
-    let result = call_tool(client, &effective_base_url, "attach_browser", attach_params).await?;
+    let result = match call_tool(client, &effective_base_url, "attach_browser", attach_params).await
+    {
+        Ok(result) => result,
+        Err(error) => {
+            return Err(match opaque_browser_socket_hint(cdp_raw, effective_format) {
+                Some(hint) => format!("{error}\n{hint}"),
+                None => error,
+            })
+        }
+    };
 
     // Extract session ID from the response
     let (session_id, browser_name, browser_version, browser_family, created_tab) =
@@ -3795,6 +4119,81 @@ fn channel_browser_label(channel: Option<&str>) -> &'static str {
         Some(_) => "Google Chrome",
         None => "the default browser",
     }
+}
+
+/// Why an extension attach timed out, worded so the next step is a concrete
+/// command rather than "the extension must be broken".
+///
+/// Three cases must stay distinct — collapsing them was issue #669, where a
+/// Chrome-first connect page in a browser without the extension read as "the
+/// extension is not installed":
+/// - the page was opened in a scanned family that does NOT hold the extension,
+///   while another family does → name that family;
+/// - no profile holds the extension at all → installing it is the answer;
+/// - the page was opened in a family that DOES hold it → an idle MV3 worker or
+///   a window that is not in front, not a missing relay.
+fn extension_timeout_diagnosis(
+    page_channel: Option<&str>,
+    installed_channels: &[&'static str],
+) -> String {
+    let Some(ch) = page_channel else {
+        return format!(
+            "No browser profile on this machine records the Browser4 Extension. Install it in the \
+             browser you want to drive:\n  {}",
+            browser4_extension_install_url()
+        );
+    };
+
+    // Only the stable channels are scanned, so only they can be declared
+    // extension-free; a beta/dev channel may hold it under its own profile.
+    let scanned = matches!(ch, "chrome" | "msedge");
+    let has_extension = installed_channels.iter().any(|installed| *installed == ch);
+    if scanned && !has_extension {
+        if installed_channels.is_empty() {
+            return format!(
+                "No browser profile on this machine records the Browser4 Extension. Install it in \
+                 {}:\n  {}",
+                channel_browser_label(Some(ch)),
+                browser4_extension_install_url()
+            );
+        }
+        let labels: Vec<&str> = installed_channels
+            .iter()
+            .map(|installed| channel_browser_label(Some(installed)))
+            .collect();
+        return format!(
+            "The Browser4 Extension was not found in {}'s profile; it was found in: {}.",
+            channel_browser_label(Some(ch)),
+            labels.join(", ")
+        );
+    }
+
+    format!(
+        "No Browser4 Extension answered in {}. The connect page printed above was opened there — \
+         bring that window to the front and open it. An MV3 service worker that went to sleep \
+         answers as soon as the page loads; a disabled extension never does.",
+        channel_browser_label(Some(ch))
+    )
+}
+
+/// The channel a timed-out extension attach should be retried with, or `None`
+/// when installing the extension is the only next step.
+///
+/// A retry must go to a browser that HAS the extension; re-running the same
+/// command against a family whose profile does not hold it can only time out
+/// again.
+fn extension_retry_channel<'a>(
+    page_channel: Option<&'a str>,
+    installed_channels: &[&'static str],
+) -> Option<&'a str> {
+    let page_scanned = matches!(page_channel, Some("chrome") | Some("msedge"));
+    let page_has_extension = page_channel
+        .map(|ch| installed_channels.iter().any(|installed| *installed == ch))
+        .unwrap_or(false);
+    if page_scanned && !page_has_extension {
+        return installed_channels.first().copied();
+    }
+    page_channel
 }
 
 async fn handle_open(
@@ -7515,11 +7914,27 @@ struct SequentialPoolSnapshot {
     rotation_dirs: Vec<String>,
 }
 
+/// The cheap half of the inventory: rows and their extension scans, from an
+/// already-collected process scan.
+///
+/// `discover` and `list --browsers` share this so neither pays for a second OS
+/// process query.  `profile_modes` is deliberately not part of it: it walks both
+/// profile trees on disk and only `list --browsers` renders it.
+fn browser_inventory_rows(
+    process_lines: &[String],
+    debuggable: &[daemon::DiscoveredBrowser],
+) -> (Vec<daemon::SystemBrowserRow>, Vec<BrowserExtensionStatus>) {
+    let rows = daemon::system_browser_inventory_from(process_lines, debuggable);
+    let extensions = browser_extension_statuses(&rows);
+    (rows, extensions)
+}
+
 /// Collect everything `list --browsers` reports.  Blocking: call it from the
 /// blocking pool, never from the async runtime's own thread.
 fn browser_inventory_snapshot() -> BrowserInventorySnapshot {
-    let rows = daemon::discover_system_browser_inventory();
-    let extensions = browser_extension_statuses(&rows);
+    let process_lines = daemon::browser_processes_command_lines(&daemon::system_browser_process_names());
+    let debuggable = daemon::discover_debuggable_browsers_from(&process_lines);
+    let (rows, extensions) = browser_inventory_rows(&process_lines, &debuggable);
 
     let dirs = daemon::profile_mode_dirs();
     let default_exists = dirs.default_context_dir.is_dir();
@@ -7714,11 +8129,12 @@ impl BrowserExtensionStatus {
 /// to the program, which no conventional location covers), then the
 /// conventional per-user profile root of the family.
 fn browser_extension_statuses(rows: &[daemon::SystemBrowserRow]) -> Vec<BrowserExtensionStatus> {
-    let (chrome_root, edge_root) = conventional_user_data_roots();
-
     rows.iter()
         .map(|row| {
-            if row.family == "firefox" {
+            // Only Chromium families can load the extension; Firefox has no
+            // Chrome extension support and ego-lite is refused by
+            // `validate_attach_flags`, so neither may advertise Yes/No.
+            if matches!(row.family, "firefox" | "ego-lite") {
                 return BrowserExtensionStatus {
                     family: row.family,
                     supported: false,
@@ -7732,12 +8148,7 @@ fn browser_extension_statuses(rows: &[daemon::SystemBrowserRow]) -> Vec<BrowserE
                 .iter()
                 .map(std::path::PathBuf::from)
                 .collect();
-            let conventional = match row.family {
-                "chrome" => chrome_root.clone(),
-                "edge" => edge_root.clone(),
-                _ => None,
-            };
-            roots.extend(conventional);
+            roots.extend(daemon::conventional_profile_root(row.family));
 
             let found = find_browser4_extension(&roots);
             BrowserExtensionStatus {
@@ -8279,6 +8690,21 @@ fn list_session_status(
             .unwrap_or("Stale"),
         None => "Unknown",
     }
+}
+
+/// Wording for a stale extension session in `status`.
+///
+/// An extension session reports `Stale` both when the MV3 service worker went
+/// idle (the relay WebSocket drops; it comes back automatically) and when the
+/// extension is truly missing from the browser. Only the reconnect attempt can
+/// tell them apart, so the note names both instead of letting "Stale" read as a
+/// broken extension (issue #669).
+fn extension_stale_status_note(status: &str, is_extension: bool) -> Option<&'static str> {
+    (is_extension && status == "Stale").then_some(
+        "the extension relay is disconnected — an MV3 service worker that went idle is the usual \
+         cause, and the next command reconnects it automatically; only if that reconnect fails is \
+         the extension missing or disabled in that browser",
+    )
 }
 
 fn list_session_next_open_action(
@@ -12519,6 +12945,24 @@ fn validate_html_snapshot_field(field: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Above this many bytes, a non-paginated `htmlsnapshot get` result is large
+/// enough that printing it whole dominates the caller's context.
+const LARGE_TEXT_NOTICE_BYTES: usize = 200_000;
+
+/// The one-line stderr notice for an oversized non-paginated read, or `None`
+/// when the result is small enough to print as-is.
+///
+/// `html` / `outerhtml` reads are paginated by the CLI; `text` (and the other
+/// single-value fields) are not, so a body-wide selector dumps everything.
+fn large_text_notice(len: usize) -> Option<String> {
+    (len > LARGE_TEXT_NOTICE_BYTES).then(|| {
+        format!(
+            "\nHint: printed {} of text — html/outerhtml reads paginate automatically, so narrow the selector, or re-read those fields with --page.",
+            crate::agent_trace::format_bytes(len as u64)
+        )
+    })
+}
+
 async fn handle_html_snapshot_get(
     client: &Client,
     base_url: &str,
@@ -12713,6 +13157,13 @@ async fn handle_html_snapshot_get(
         }
     } else {
         cli_println!("{}", text);
+        // Only html/outerhtml are paginated, so a wide text read lands here whole.
+        // Say so instead of silently filling the caller's context.
+        if !json_active() && !quiet_active() && !raw_active() {
+            if let Some(notice) = large_text_notice(text.len()) {
+                eprintln!("{notice}");
+            }
+        }
     }
 
     json_field("result", json!(&text));
@@ -17190,6 +17641,15 @@ async fn handle_agent_run(
             })
             .unwrap_or(600);
         let timeout = std::time::Duration::from_secs(wait_timeout_secs);
+        // `--wait` is poll-only, so a run blocked on an operator would look like a slow model.
+        // Both channels count (a `system.askUser` question and pending approvals), and the
+        // answer may come from another operator surface: announce the combined wait once per
+        // change and keep waiting instead of stalling on a prompt this side cannot receive.
+        let mut announced_waiting: Option<String> = None;
+        // The access view is a separate endpoint; read it on its own slower cadence so a
+        // display convenience does not double the poll rate of a long wait.
+        let mut access_body: Option<String> = None;
+        let mut access_polled_at: Option<std::time::Instant> = None;
         loop {
             if start.elapsed() > timeout {
                 // The task is still alive server-side; keep it in the local
@@ -17206,6 +17666,48 @@ async fn handle_agent_run(
             let status = get_command_status(client, base_url, &task_id).await?;
             let parsed: Value =
                 serde_json::from_str(&status).unwrap_or(Value::String(status.clone()));
+            // A run blocked on an operator still reports `running`. The question rides the
+            // status envelope; pending approvals live behind the access endpoint, so read
+            // that too and name both in one line per change.
+            if crate::agent_waiting::is_terminal(&status) {
+                // A finished task keeps its access snapshot for reading, but nobody can
+                // answer it: do not report a dead run as waiting.
+                announced_waiting = None;
+            } else {
+                let now = std::time::Instant::now();
+                if access_polled_at
+                    .map_or(true, |at| at.elapsed() >= std::time::Duration::from_secs(5))
+                {
+                    access_polled_at = Some(now);
+                    // Keep the last known view when the endpoint is slow or absent: a
+                    // transient failure must not flicker "2 approvals" into "nothing".
+                    if let Ok(response) = crate::http::get_agent_access_view_with_timeout(
+                        client,
+                        base_url,
+                        &task_id,
+                        std::time::Duration::from_secs(2),
+                    )
+                    .await
+                    {
+                        if response.is_success() {
+                            access_body = Some(response.body);
+                        }
+                    }
+                }
+                let waiting =
+                    crate::agent_waiting::WaitingView::parse(&status, access_body.as_deref());
+                if waiting.is_idle() {
+                    announced_waiting = None;
+                } else {
+                    let signature = waiting.signature();
+                    if announced_waiting.as_deref() != Some(signature.as_str()) {
+                        for line in waiting.lines(&task_id) {
+                            cli_println!("{}", line);
+                        }
+                        announced_waiting = Some(signature);
+                    }
+                }
+            }
             let process_state = parsed
                 .get("processState")
                 .and_then(|v| v.as_str())
@@ -17684,6 +18186,30 @@ async fn handle_agent_status(
             "No agent task found with id '{}'. Run `agent list` to see tracked tasks.",
             id
         ));
+    }
+
+    // A task blocked on an operator still reports `running`. The question rides this
+    // envelope while pending approvals live behind `GET /api/agent/{id}/access`, so read
+    // both and name them in one line instead of leaving a `running` line that reads as slow.
+    let access_body = if crate::agent_waiting::is_terminal(&result) {
+        // A finished task keeps its access snapshot for reading, but nobody can answer it.
+        None
+    } else {
+        match crate::http::get_agent_access_view_with_timeout(
+            client,
+            base_url,
+            id,
+            std::time::Duration::from_secs(3),
+        )
+        .await
+        {
+            Ok(response) if response.is_success() => Some(response.body),
+            _ => None,
+        }
+    };
+    let waiting = crate::agent_waiting::WaitingView::parse(&result, access_body.as_deref());
+    for line in waiting.lines(id) {
+        cli_println!("{}", line);
     }
 
     cli_println!("{}", result);
@@ -18194,6 +18720,73 @@ async fn handle_agent_list(
 ///
 /// Calls `POST /api/commands/{id}/cancel`; the backend interrupts the agent
 /// loop and marks the task failed with reason "Task cancelled".
+/// Deliver an answer to the question a running agent task is waiting on
+/// (`system.askUser`) through `POST /api/commands/{id}/answer`.
+///
+/// The reply distinguishes "the live question received it" (`answered=true`) from the
+/// normal race where the question expired or was answered meanwhile (`answered=false` plus
+/// `reason`): both are reported, but only the former is a successful delivery, so a
+/// supervisor script can tell "the operator answered" from "nobody is waiting any more".
+async fn handle_agent_answer(
+    client: &Client,
+    base_url: &str,
+    tool_params: &Value,
+) -> Result<(), String> {
+    let id = tool_params
+        .get("id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Task ID is required (e.g. `agent answer <task-id> <text>`).".to_string())?;
+    let text = tool_params
+        .get("text")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if text.is_empty() {
+        return Err(
+            "Answer text is required (e.g. `agent answer <task-id> Shanghai`).".to_string(),
+        );
+    }
+    let question_id = tool_params.get("questionId").and_then(|v| v.as_str());
+
+    let response = post_command_answer(client, base_url, id, text, question_id).await?;
+    if !response.is_success() {
+        let parsed: Value = serde_json::from_str(&response.body).unwrap_or(Value::Null);
+        let reason = parsed
+            .get("reason")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| response.body.trim());
+        return Err(format!(
+            "Failed to answer agent task {} (HTTP {}): {}",
+            id, response.status, reason
+        ));
+    }
+
+    let parsed: Value = serde_json::from_str(&response.body).unwrap_or(Value::Null);
+    let answered = parsed.get("answered").and_then(|v| v.as_bool()).unwrap_or(false);
+    let reached = parsed.get("questionId").and_then(|v| v.as_str());
+    let reason = parsed.get("reason").and_then(|v| v.as_str()).unwrap_or("");
+    if answered {
+        match reached {
+            Some(question_id) => {
+                cli_println!("✅ Answer delivered to agent task {} (question {}).", id, question_id)
+            }
+            None => cli_println!("✅ Answer delivered to agent task {}.", id),
+        }
+    } else {
+        cli_println!("⚠ Agent task {} did not receive the answer: {}", id, reason);
+    }
+    json_field("answered", json!(answered));
+    json_field("task_id", json!(id));
+    if let Some(question_id) = reached {
+        json_field("question_id", json!(question_id));
+    }
+    if !reason.is_empty() {
+        json_field("reason", json!(reason));
+    }
+    Ok(())
+}
 async fn handle_agent_cancel(
     client: &Client,
     base_url: &str,
@@ -18301,6 +18894,50 @@ fn extract_readable_agent_status(status: &Value) -> String {
 /// line must report what was actually applied, not the word "default".
 const SWARM_DEFAULT_MAX_OPEN_TABS: &str = "8";
 const SWARM_DEFAULT_MAX_BROWSER_CONTEXTS: &str = "2";
+
+/// Resolve the swarm limits to echo back — the effective values the backend reports
+/// (post-clamp), falling back to the requested ones — and explain a clamp.
+///
+/// The backend lowers `maxOpenTabs`/`maxBrowserContexts` to the engine's
+/// concurrent-page ceiling (moli loads one page at a time), and echoing the request
+/// made a 6×2 request look like a 6-way pool that actually runs serially (M-3).
+fn swarm_effective_limits(
+    requested_tabs: &str,
+    requested_contexts: &str,
+    concurrency: Option<&Value>,
+) -> (String, String, Option<String>) {
+    let effective = |key: &str, requested: &str| -> String {
+        concurrency
+            .and_then(|c| c.get(key))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(requested)
+            .to_string()
+    };
+    let tabs = effective("maxOpenTabs", requested_tabs);
+    let contexts = effective("maxBrowserContexts", requested_contexts);
+    if tabs == requested_tabs && contexts == requested_contexts {
+        return (tabs, contexts, None);
+    }
+    let engine = concurrency
+        .and_then(|c| c.get("channel"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|ch| format!("the '{ch}' engine"))
+        .unwrap_or_else(|| "the engine".to_string());
+    let capacity = tabs
+        .parse::<u64>()
+        .ok()
+        .zip(contexts.parse::<u64>().ok())
+        .map(|(tabs, contexts)| format!("{} page(s) at a time", tabs * contexts))
+        .unwrap_or_else(|| format!("contexts={contexts}, max-tabs={tabs}"));
+    let note = format!(
+        "Effective concurrency: {} — requested contexts={}, max-tabs={}; {} caps concurrent \
+         page loads, so the backend clamped the session. Plan batch timeouts for that limit.",
+        capacity, requested_contexts, requested_tabs, engine
+    );
+    (tabs, contexts, Some(note))
+}
 
 /// One-line report of the terminal swarm tasks `swarm create` auto-cleaned.
 ///
@@ -18508,13 +19145,31 @@ async fn handle_swarm_create(
             .unwrap_or(default)
             .to_string()
     };
+    // The backend reports the *effective* (post-clamp) limits. Echoing the requested
+    // values made `--max-open-tabs 6 --max-browser-contexts 2` on a single-page engine
+    // look like a 6-way pool while the batch actually ran serially (M-3).
+    let effective_concurrency = serde_json::from_str::<Value>(&result)
+        .ok()
+        .and_then(|v| v.get("concurrency").cloned());
+    let requested_tabs = cap_str("maxOpenTabs", SWARM_DEFAULT_MAX_OPEN_TABS);
+    let requested_contexts = cap_str("maxBrowserContexts", SWARM_DEFAULT_MAX_BROWSER_CONTEXTS);
+    let (effective_tabs, effective_contexts, clamp_note) = swarm_effective_limits(
+        &requested_tabs,
+        &requested_contexts,
+        effective_concurrency.as_ref(),
+    );
     cli_println!(
         "Swarm session created: {} (display={}, contexts={}, max-tabs={})",
         session_id,
         cap_str("displayMode", "HEADLESS"),
-        cap_str("maxBrowserContexts", SWARM_DEFAULT_MAX_BROWSER_CONTEXTS),
-        cap_str("maxOpenTabs", SWARM_DEFAULT_MAX_OPEN_TABS)
+        effective_contexts,
+        effective_tabs
     );
+    if let Some(note) = clamp_note {
+        cli_println!("  {}", note);
+        json_field("effective_max_open_tabs", json!(effective_tabs));
+        json_field("effective_max_browser_contexts", json!(effective_contexts));
+    }
     // A pinned profile reuses one Chrome user-data directory, and a directory can only be
     // used by one browser process at a time — the backend forces a single browser context.
     // Say so, otherwise the "contexts=2" echoed above reads as if the pin had no effect.
@@ -18862,7 +19517,9 @@ async fn handle_swarm_submit(
             })
             .collect();
         if !task_ids.is_empty() {
-            unsuccessful = swarm_wait_for_jobs(client, base_url, &task_ids, Some(&batch_id)).await?;
+            unsuccessful = swarm_wait_for_jobs(
+                client, base_url, &task_ids, Some(&batch_id), resolve_swarm_wait_timeout(tool_params),
+            ).await?;
         }
     }
 
@@ -19035,7 +19692,9 @@ async fn handle_swarm_query(
             })
             .collect();
         if !task_ids.is_empty() {
-            unsuccessful = swarm_wait_for_jobs(client, base_url, &task_ids, Some(&batch_id)).await?;
+            unsuccessful = swarm_wait_for_jobs(
+                client, base_url, &task_ids, Some(&batch_id), resolve_swarm_wait_timeout(tool_params),
+            ).await?;
         }
     } else {
         // Without --wait, jobs are submitted asynchronously. The user needs
@@ -20110,6 +20769,7 @@ async fn swarm_wait_for_jobs(
     base_url: &str,
     task_ids: &[String],
     batch_id: Option<&str>,
+    max_wait: std::time::Duration,
 ) -> Result<usize, String> {
     let total = task_ids.len();
     match batch_id {
@@ -20121,7 +20781,6 @@ async fn swarm_wait_for_jobs(
     }
 
     let poll_interval = std::time::Duration::from_secs(2);
-    let max_wait = std::time::Duration::from_secs(300); // 5-minute timeout
     let start = std::time::Instant::now();
 
     let mut completed = vec![false; total];
@@ -20129,15 +20788,17 @@ async fn swarm_wait_for_jobs(
     let mut last_report = start;
 
     loop {
-        let mut all_done = true;
         // Prefer the batch endpoint: one request reports every task of the batch
         // instead of N status calls per poll (a 100-URL batch used to make 100
-        // requests every 2 seconds).  Falls back to per-task polling when the
-        // batch id is unknown or the backend has no batch endpoint.
+        // requests every 2 seconds).  When it reports every one of our task ids,
+        // the per-task loop below is skipped entirely; it is only the fallback
+        // for batches the backend does not know (or has already evicted).
+        let mut batch_covered_all = false;
         if let Some(batch_id) = batch_id {
             if let Ok(payload) = get_swarm_batch_status(client, base_url, batch_id).await {
                 if let Ok(parsed) = serde_json::from_str::<Value>(&payload) {
                     if let Some(rows) = parsed.get("tasks").and_then(|v| v.as_array()) {
+                        let mut covered = 0;
                         for row in rows {
                             let Some(id) = row.get("id").and_then(|v| v.as_str()) else {
                                 continue;
@@ -20145,6 +20806,7 @@ async fn swarm_wait_for_jobs(
                             let Some(idx) = task_ids.iter().position(|t| t == id) else {
                                 continue;
                             };
+                            covered += 1;
                             if completed[idx] {
                                 continue;
                             }
@@ -20172,51 +20834,50 @@ async fn swarm_wait_for_jobs(
                                 };
                             }
                         }
+                        batch_covered_all = covered == total;
                     }
                 }
             }
         }
 
-        for (i, id) in task_ids.iter().enumerate() {
-            if completed[i] {
-                continue;
-            }
-            match get_swarm_status(client, base_url, id).await {
-                Ok(result) => {
-                    let parsed: Value = serde_json::from_str(&result).unwrap_or_default();
-                    // Terminal means the backend says so (isDone), or the task
-                    // reported an error status: a 200 statusCode is emitted when
-                    // the page's query starts, not when the task finishes.
-                    let status_code = parsed
-                        .get("statusCode")
-                        .and_then(|v| v.as_i64())
-                        .unwrap_or(0);
-                    if swarm_task_terminal(&parsed) {
-                        completed[i] = true;
-                        outcomes[i] = if status_code == 200 {
-                            TaskOutcome::Succeeded
-                        } else {
-                            TaskOutcome::Failed {
-                                code: status_code,
-                                message: parsed
-                                    .get("message")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("")
-                                    .to_string(),
-                            }
-                        };
-                    } else {
-                        all_done = false;
-                    }
+        if !batch_covered_all {
+            for (i, id) in task_ids.iter().enumerate() {
+                if completed[i] {
+                    continue;
                 }
-                Err(_) => {
+                match get_swarm_status(client, base_url, id).await {
+                    Ok(result) => {
+                        let parsed: Value = serde_json::from_str(&result).unwrap_or_default();
+                        // Terminal means the backend says so (isDone), or the task
+                        // reported an error status: a 200 statusCode is emitted when
+                        // the page's query starts, not when the task finishes.
+                        let status_code = parsed
+                            .get("statusCode")
+                            .and_then(|v| v.as_i64())
+                            .unwrap_or(0);
+                        if swarm_task_terminal(&parsed) {
+                            completed[i] = true;
+                            outcomes[i] = if status_code == 200 {
+                                TaskOutcome::Succeeded
+                            } else {
+                                TaskOutcome::Failed {
+                                    code: status_code,
+                                    message: parsed
+                                        .get("message")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("")
+                                        .to_string(),
+                                }
+                            };
+                        }
+                    }
                     // Keep waiting on transient errors
-                    all_done = false;
+                    Err(_) => {}
                 }
             }
         }
 
-        if all_done {
+        if completed.iter().all(|&done| done) {
             return report_swarm_wait_outcome(task_ids, &outcomes, start, total, batch_id);
         }
 
@@ -20286,6 +20947,26 @@ fn warn_on_hash_in_load_options(opts: &str) {
              Use an attribute selector instead, e.g. -requireNotBlank \"[id=productTitle]\"."
         );
     }
+}
+
+/// Resolve the `--wait` time budget for `swarm submit` / `swarm query`.
+///
+/// `--wait-timeout <secs>` wins, then `BROWSER4_CLI_SWARM_WAIT_TIMEOUT_SECS`,
+/// then the 300s default (the cap this command always had).  A swarm batch can
+/// legitimately take much longer than five minutes — one fetch per tab, several
+/// minutes per page — so scripts need a way to wait for the whole queue instead
+/// of silently getting a "still pending" exit code.
+fn resolve_swarm_wait_timeout(tool_params: &Value) -> std::time::Duration {
+    let secs = tool_params
+        .get("waitTimeout")
+        .and_then(|v| v.as_u64())
+        .or_else(|| {
+            std::env::var("BROWSER4_CLI_SWARM_WAIT_TIMEOUT_SECS")
+                .ok()
+                .and_then(|raw| raw.trim().parse::<u64>().ok())
+        })
+        .unwrap_or(300);
+    std::time::Duration::from_secs(secs)
 }
 
 /// Resolve the batch id for one `swarm submit` / `swarm query` invocation.
@@ -26294,11 +26975,31 @@ async fn handle_code_command(
         }
     }
 
+    // --- Resolve --script-file for code shell ---
+    if command == "code-shell" {
+        let script_file = tool_params
+            .get("scriptFile")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        if let Some(fp) = script_file {
+            if tool_params.get("script").is_some() {
+                return Err("--script and --script-file are mutually exclusive: pass the script inline or from a file".to_string());
+            }
+            let content = std::fs::read_to_string(&fp)
+                .map_err(|e| format!("Failed to read script file '{}': {e}", fp))?;
+            if let Value::Object(ref mut m) = tool_params {
+                m.insert("script".to_string(), json!(content));
+                m.remove("scriptFile");
+            }
+        }
+    }
+
     // --- Strip CLI-only flags before sending to server ---
     if let Value::Object(ref mut m) = tool_params {
         m.remove("stdin");
         m.remove("file");
         m.remove("base64");
+        m.remove("scriptFile");
     }
 
     // --- Call the server directly (no session required) ---
@@ -29505,15 +30206,18 @@ fn upgrade_spawn_advice(err: &std::io::Error) -> &'static str {
 /// fail with a "file locked" error when the binary is running; the error is
 /// surfaced and the runtime upgrade proceeds regardless.
 ///
-/// All failures are non-fatal — a warning is printed and the runtime upgrade continues.
-async fn upgrade_cli_binary(tag: Option<&str>) {
+/// `Err(reason)` means the CLI binary itself is still on the old version.  The
+/// runtime upgrade is independent and still runs, but the caller must not exit
+/// 0: reporting success here is exactly how `upgrade` used to claim it had
+/// upgraded while `status` still showed the previous CLI version.
+async fn upgrade_cli_binary(tag: Option<&str>) -> Result<(), String> {
     // Test / e2e isolation: never touch npm or execute the real install scripts.
     if self_upgrade_skip_requested() {
         eprintln!(
             "Skipping browser4-cli self-upgrade ({} is set).",
             CLI_SELF_UPGRADE_SKIP_ENV
         );
-        return;
+        return Ok(());
     }
 
     // ── 0. Already at (or above) the target version? ──
@@ -29537,7 +30241,7 @@ async fn upgrade_cli_binary(tag: Option<&str>) {
             if let Some(note) = note {
                 eprintln!("{note}");
             }
-            return;
+            return Ok(());
         }
         eprintln!("Upgrading browser4-cli {VERSION} -> {target}...");
     }
@@ -29570,7 +30274,7 @@ async fn upgrade_cli_binary(tag: Option<&str>) {
         match result {
             Ok(Ok(output)) if output.status.success() => {
                 cli_println!("✅ browser4-cli upgraded via npm.");
-                return;
+                return Ok(());
             }
             Ok(Ok(output)) => {
                 let stderr = String::from_utf8_lossy(&output.stderr);
@@ -29620,12 +30324,12 @@ async fn upgrade_cli_binary(tag: Option<&str>) {
                 eprintln!("   Run it manually from an elevated PowerShell:");
                 eprintln!("     irm https://browser4.oss-cn-beijing.aliyuncs.com/scripts/install-browser4-cli.ps1 | iex");
                 eprintln!("   The runtime upgrade will still proceed.");
-                return;
+                return Err(format!("could not download the install script: {e}"));
             }
             Err(e) => {
                 eprintln!("⚠  Install-script download task failed: {e}");
                 eprintln!("   The runtime upgrade will still proceed.");
-                return;
+                return Err(format!("install-script download task failed: {e}"));
             }
         }
 
@@ -29647,7 +30351,7 @@ async fn upgrade_cli_binary(tag: Option<&str>) {
             match result {
                 Ok(Ok(output)) if output.status.success() => {
                     cli_println!("✅ browser4-cli upgraded via install script.");
-                    return;
+                    return Ok(());
                 }
                 Ok(Ok(output)) => {
                     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -29666,7 +30370,7 @@ async fn upgrade_cli_binary(tag: Option<&str>) {
                         eprintln!("   or install the latest version manually from https://browser4.io.");
                     }
                     eprintln!("   The runtime upgrade will still proceed.");
-                    return;
+                    return Err("the install script failed".to_string());
                 }
                 Ok(Err(e)) => {
                     // Spawn failed for this shell — remember it and try the
@@ -29676,21 +30380,24 @@ async fn upgrade_cli_binary(tag: Option<&str>) {
                 Err(e) => {
                     eprintln!("⚠  Failed to run install script (task error): {e}");
                     eprintln!("   The runtime upgrade will still proceed.");
-                    return;
+                    return Err(format!("failed to run the install script: {e}"));
                 }
             }
         }
 
-        match last_spawn_error {
+        let reason = match last_spawn_error {
             Some(e) => {
                 eprintln!("⚠  Failed to run install script: {e}");
                 eprintln!("   {}", upgrade_spawn_advice(&e));
+                format!("could not run the install script: {e}")
             }
             None => {
                 eprintln!("⚠  Install script did not run (no usable PowerShell found).");
+                "no usable PowerShell was found to run the install script".to_string()
             }
-        }
+        };
         eprintln!("   The runtime upgrade will still proceed.");
+        return Err(reason);
     }
     #[cfg(not(windows))]
     {
@@ -29713,6 +30420,7 @@ async fn upgrade_cli_binary(tag: Option<&str>) {
         match result {
             Ok(Ok(output)) if output.status.success() => {
                 cli_println!("✅ browser4-cli upgraded via install script.");
+                return Ok(());
             }
             Ok(Ok(output)) => {
                 let stderr = String::from_utf8_lossy(&output.stderr);
@@ -29723,6 +30431,7 @@ async fn upgrade_cli_binary(tag: Option<&str>) {
                 };
                 eprintln!("⚠  Install script failed: {combined}");
                 eprintln!("   The runtime upgrade will still proceed.");
+                return Err("the install script failed".to_string());
             }
             Ok(Err(e)) => {
                 // Missing curl / bash / sh on a minimal system
@@ -29730,15 +30439,18 @@ async fn upgrade_cli_binary(tag: Option<&str>) {
                 if msg.to_lowercase().contains("not found") {
                     eprintln!("⚠  Cannot run install script: curl and bash are required.");
                     eprintln!("   Install npm first, or run the install script manually.");
-                } else {
-                    eprintln!("⚠  Failed to run install script: {e}");
-                    eprintln!("   {}", upgrade_spawn_advice(&e));
+                    eprintln!("   The runtime upgrade will still proceed.");
+                    return Err("curl and bash are required to run the install script".to_string());
                 }
+                eprintln!("⚠  Failed to run install script: {e}");
+                eprintln!("   {}", upgrade_spawn_advice(&e));
                 eprintln!("   The runtime upgrade will still proceed.");
+                return Err(format!("could not run the install script: {e}"));
             }
             Err(e) => {
                 eprintln!("⚠  Failed to spawn shell: {e}");
                 eprintln!("   The runtime upgrade will still proceed.");
+                return Err(format!("failed to spawn a shell for the install script: {e}"));
             }
         }
     }
@@ -29752,8 +30464,11 @@ async fn handle_upgrade(tool_params: &Value) -> Result<(), String> {
         .unwrap_or(false);
 
     // ── 1. Upgrade the CLI binary itself ──
-    // This is non-fatal: if it fails we still attempt the runtime upgrade.
-    upgrade_cli_binary(tag).await;
+    // A failure is recorded here and reported at the end: the runtime upgrade
+    // is independent, so it still runs, but the command must not exit 0 —
+    // silently reporting success is how `upgrade` used to finish while `status`
+    // still showed the previous CLI version.
+    let cli_upgrade = upgrade_cli_binary(tag).await;
 
     // ── 2. Upgrade the runtime ──
 
@@ -29832,7 +30547,26 @@ async fn handle_upgrade(tool_params: &Value) -> Result<(), String> {
         }
     }
 
-    Ok(())
+    // The runtime is current, but the CLI binary is not: exit non-zero so a
+    // scripted `upgrade` cannot mistake this for a completed upgrade.
+    finish_upgrade(cli_upgrade)
+}
+
+/// Fold the CLI self-upgrade outcome into the `upgrade` command's result.
+///
+/// A failed self-upgrade still lets the runtime step run, but it must not end
+/// as a success: `Command::Upgrade` reported "upgraded" while `status` kept
+/// showing the previous CLI version whenever the install script silently left
+/// the old binary in place.
+fn finish_upgrade(cli_upgrade: Result<(), String>) -> Result<(), String> {
+    match cli_upgrade {
+        Ok(()) => Ok(()),
+        Err(reason) => Err(format!(
+            "browser4-cli itself was NOT upgraded: {reason}.\n   \
+             The runtime upgrade completed; close all browser4-cli processes and \
+             re-run 'browser4-cli upgrade' to finish."
+        )),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -30142,9 +30876,13 @@ async fn run_update_agent(tag: &str, self_upgrade: bool) {
     }
 
     let result: Result<(), String> = async {
-        // `full` policy: self-upgrade the CLI binary first (best-effort).
+        // `full` policy: self-upgrade the CLI binary first (best-effort — the
+        // prefetch is a background hint, and a failure is retried on the next
+        // auto-update pass).
         if self_upgrade {
-            upgrade_cli_binary(Some(tag)).await;
+            if let Err(reason) = upgrade_cli_binary(Some(tag)).await {
+                eprintln!("Auto-update: browser4-cli binary was not upgraded: {reason}");
+            }
         }
         let runtime = install_browser4_runtime(Some(tag), false).await?;
         ensure_aot_cache_trained(&runtime);
@@ -30370,26 +31108,72 @@ async fn handle_discover(
     client: &Client,
     base_url: &str,
     no_recommend: bool,
+    refresh: bool,
+    for_hosts: &[String],
+    no_urls: bool,
 ) -> Result<(), String> {
     let sessions_timeout_secs = discover_sessions_timeout_secs();
+    // Preload the backend section while the client-side scan runs.  The two are
+    // independent and the backend call is bounded, so the command costs
+    // max(scan, backend) instead of their sum — on a machine where the backend
+    // is down, the failed probe previously queued behind an 11 s scan.
+    let sessions_task = {
+        let client = client.clone();
+        let base_url = base_url.to_string();
+        tokio::spawn(async move {
+            call_tool_with_timeout_override(
+                &client,
+                &base_url,
+                "list_sessions",
+                json!({}),
+                Some(sessions_timeout_secs),
+            )
+            .await
+        })
+    };
+
     // Client-side probes use reqwest::blocking (CDP discovery), which creates
     // its own tokio runtime internally — it must not run inside the current
     // runtime's async context or you get "Cannot drop a runtime in a context
     // where blocking is not allowed". spawn_blocking puts it on the blocking
     // thread pool exactly like attach --list does.
-    let snapshot = tokio::task::spawn_blocking(|| {
-        let cdp_browsers = daemon::discover_debuggable_browsers();
-        let inventory = browser_inventory_snapshot();
-        (cdp_browsers, inventory)
+    let snapshot = tokio::task::spawn_blocking(move || {
+        // One process scan, one probe batch, shared by both sections below.
+        let snapshot = daemon::collect_discovery_snapshot(refresh);
+        let (rows, extensions) = browser_inventory_rows(&snapshot.process_lines, &snapshot.debuggable);
+        // Resolved here because `profile_mode_dirs` walks the temp tree; the
+        // classification must not repeat that per browser row.
+        let managed_roots = browser4_managed_profile_roots();
+        (
+            snapshot.debuggable,
+            rows,
+            extensions,
+            snapshot.cache_age,
+            managed_roots,
+        )
     })
     .await
     .map_err(|e| format!("client-side discovery failed: {e}"))?;
 
-    let (cdp_browsers, inv_snapshot) = snapshot;
+    let (cdp_browsers, inv_rows, inv_extensions, cache_age, managed_roots) = snapshot;
 
     // ---- Section 1: CDP browsers (client-side, always works) ----
     cli_println!("== CDP-ready browsers (client-side scan) ==");
+    if let Some(age) = cache_age {
+        // Say so: a reused listing can lag a browser that was just launched or
+        // closed, and the agent must know how to force a fresh scan.
+        cli_println!(
+            "  (reused a scan from {:.0}s ago — pass --refresh to re-scan)",
+            age.as_secs_f64()
+        );
+    }
     cli_println!();
+    let mut cdp_json: Vec<serde_json::Value> = Vec::new();
+    let mut target_ports: Vec<u16> = Vec::new();
+    // Per requested host, so a multi-site task can see which instance covers
+    // which site instead of only the union of ports.
+    let mut host_ports: Vec<(String, Vec<u16>)> =
+        for_hosts.iter().map(|host| (host.clone(), Vec::new())).collect();
     if cdp_browsers.is_empty() {
         cli_println!("  None. Start a browser with --remote-debugging-port=<port> to attach to it.");
     } else {
@@ -30398,15 +31182,29 @@ async fn handle_discover(
             "PORT", "FAMILY", "PAGES", "PROFILE", "AUTH", "SESSION", "ATTACH-VIA"
         );
         for b in &cdp_browsers {
-            let pages = b
-                .page_targets
-                .map(|c| c.to_string())
-                .unwrap_or_else(|| "-".to_string());
-            let (profile_label, auth_label) = classify_cdp_profile(b.user_data_dir.as_deref());
-            let attach_via = if b.family == "ego-lite" {
-                "attach --cdp ego-lite"
+            let pages = if b.websocket_only {
+                // No `/json` listing: pages are enumerated over the browser
+                // socket by the driver, so the count is unknown here.
+                "ws".to_string()
             } else {
-                &format!("attach --cdp {}", b.port)
+                b.page_targets
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| "-".to_string())
+            };
+            let (profile_label, auth_label) =
+                classify_cdp_profile(b.user_data_dir.as_deref(), &managed_roots);
+            let attach_via = if b.websocket_only {
+                // `attach --cdp <port>` builds an HTTP endpoint, which the
+                // built-in debugging mode does not serve; the channel resolves
+                // the browser socket through DevToolsActivePort instead.
+                match daemon::channel_name_for_family(b.family) {
+                    Some(channel) => format!("attach --cdp {channel}"),
+                    None => format!("attach --cdp {}", b.port),
+                }
+            } else if b.family == "ego-lite" {
+                "attach --cdp ego-lite".to_string()
+            } else {
+                format!("attach --cdp {}", b.port)
             };
             // The CLI sessions already bound to this port.  Without this column
             // "which session am I driving?" costs a `list` + a `status` + a guess
@@ -30426,6 +31224,81 @@ async fn handle_discover(
                 "  {:<6} {:<9} {:<6} {:<44} {:<11} {:<16} {}",
                 b.port, b.family, pages, profile_label, auth_label, bound_label, attach_via
             );
+            let matched_hosts: Vec<String> = for_hosts
+                .iter()
+                .filter(|host| b.page_urls.iter().any(|url| url_matches_host(url, host)))
+                .cloned()
+                .collect();
+            let target_open = !matched_hosts.is_empty();
+            for slot in host_ports.iter_mut() {
+                if matched_hosts.iter().any(|host| *host == slot.0) {
+                    slot.1.push(b.port);
+                }
+            }
+            if target_open {
+                target_ports.push(b.port);
+            }
+            cdp_json.push(json!({
+                "port": b.port,
+                "family": b.family,
+                "pages": b.page_targets,
+                "profile": profile_label,
+                "auth": auth_label,
+                "user_data_dir": b.user_data_dir,
+                "browser": b.browser,
+                "attach_via": attach_via,
+                "websocket_only": b.websocket_only,
+                "browser_ws_url": b.browser_ws_url,
+                "headless": b.headless,
+                "has_target_host": target_open,
+                "target_hosts": if no_urls { Vec::new() } else { matched_hosts },
+                "sessions": bound.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>(),
+                "page_urls": if no_urls { Vec::new() } else { b.page_urls.clone() },
+            }));
+        }
+        for (host, ports) in &host_ports {
+            if ports.is_empty() {
+                cli_println!("  Target host {host}: no listed browser has it open.");
+            } else {
+                cli_println!(
+                    "  Target host {host}: already open in port(s) {}",
+                    ports
+                        .iter()
+                        .map(|port| port.to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            }
+        }
+        // The answer a multi-site task actually wants: one instance that has
+        // every requested host open, so the whole job can run in one browser.
+        if for_hosts.len() > 1 {
+            let covering: Vec<u16> = cdp_browsers
+                .iter()
+                .filter(|b| {
+                    for_hosts
+                        .iter()
+                        .all(|host| b.page_urls.iter().any(|url| url_matches_host(url, host)))
+                })
+                .map(|b| b.port)
+                .collect();
+            if covering.is_empty() {
+                cli_println!(
+                    "  No single browser has all {} hosts open — a job that needs all of them \
+                     must open the missing pages itself.",
+                    for_hosts.len()
+                );
+            } else {
+                cli_println!(
+                    "  Port(s) with all {} hosts open: {}",
+                    for_hosts.len(),
+                    covering
+                        .iter()
+                        .map(|port| port.to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            }
         }
     }
 
@@ -30434,10 +31307,11 @@ async fn handle_discover(
     cli_println!("== Browser family inventory (client-side scan) ==");
     cli_println!();
     cli_println!(
-        "  {:<12} {:<9} {:<8} {:<13} {:<11}",
-        "FAMILY", "INSTALLED", "RUNNING", "DEBUG PORT", "EXTENSION"
+        "  {:<12} {:<9} {:<8} {:<13} {:<15}",
+        "FAMILY", "INSTALLED", "RUNNING", "DEBUG PORT", "EXT_PROFILE_SCAN"
     );
-    for (row, ext) in inv_snapshot.rows.iter().zip(inv_snapshot.extensions.iter()) {
+    let mut inventory_json: Vec<serde_json::Value> = Vec::new();
+    for (row, ext) in inv_rows.iter().zip(inv_extensions.iter()) {
         let installed = if row.installed { "Yes" } else { "No" };
         let running = if row.running_processes > 0 { "Yes" } else { "No" };
         let ports = if row.debug_ports.is_empty() {
@@ -30451,10 +31325,38 @@ async fn handle_discover(
         };
         let ext_label = ext.table_cell();
         cli_println!(
-            "  {:<12} {:<9} {:<8} {:<13} {:<11}",
+            "  {:<12} {:<9} {:<8} {:<13} {:<15}",
             row.family, installed, running, ports, ext_label
         );
+        inventory_json.push(json!({
+            "family": row.family,
+            "installed": row.installed,
+            "running_processes": row.running_processes,
+            "debug_ports": row.debug_ports,
+            "cdp_reachable": row.cdp_reachable,
+            "cdp_identity": row.cdp_identity,
+            "page_targets": row.page_targets,
+            "extension": {
+                "supported": ext.supported,
+                "installed": ext.extension_id.is_some(),
+                "id": ext.extension_id,
+                "profile": ext.profile.as_ref().map(|p| p.display().to_string()),
+            },
+        }));
     }
+    cli_println!();
+    cli_println!(
+        "  EXT_PROFILE_SCAN = the Browser4 Extension found in that family's on-disk profile \
+         (client-side scan),"
+    );
+    cli_println!(
+        "  NOT the live relay. A healthy `extension` session below is the proof that the relay \
+         answers;"
+    );
+    cli_println!(
+        "  a browser whose EXT_PROFILE_SCAN is Yes can still show a sleeping MV3 worker until the \
+         next command."
+    );
 
     // ---- Section 3: Managed sessions (needs backend — graceful skip) ----
     //
@@ -30462,17 +31364,11 @@ async fn handle_discover(
     // the agent's channel-selection preflight. A backend that is slow (or wedged on
     // `list_sessions`) must not hold the first model request for the CLI's default 30 s HTTP
     // timeout — the section degrades to one skip line instead.
-    let managed_sessions: Vec<(String, String, String, String, String)> =
-        match call_tool_with_timeout_override(
-            client,
-            base_url,
-            "list_sessions",
-            json!({}),
-            Some(sessions_timeout_secs),
-        )
+    let managed_sessions: Vec<(String, String, String, String, String)> = match sessions_task
         .await
-        {
-            Ok(result) => {
+        .map_err(|e| format!("managed sessions probe failed: {e}"))?
+    {
+        Ok(result) => {
             let records = parse_backend_session_records(&result);
             cli_println!();
             cli_println!("== Browser4 managed sessions ==");
@@ -30482,6 +31378,7 @@ async fn handle_discover(
                 Vec::new()
             } else {
                 let mut summary = Vec::new();
+                let mut saw_idle_extension = false;
                 cli_println!(
                     "  {:<36} {:<14} {:<20} {:<10} {}",
                     "SESSION ID", "KIND", "BROWSER", "HEALTH", "LAST URL"
@@ -30499,20 +31396,50 @@ async fn handle_discover(
                         .as_deref()
                         .or(r.browser_family.as_deref())
                         .unwrap_or("?");
-                    let health = r
-                        .healthy
-                        .map(|h| if h { "healthy".to_string() } else { "unhealthy".to_string() })
-                        .unwrap_or_else(|| "stale".to_string());
+                    let is_extension = r.kind.as_deref() == Some("EXTENSION_ATTACHED");
+                    let health = match r.healthy {
+                        Some(true) => "healthy".to_string(),
+                        // An extension session is unhealthy when its relay
+                        // WebSocket is gone. That is normally the MV3 service
+                        // worker going to sleep (it wakes on the next page load),
+                        // not a broken install — name it so it is not confused
+                        // with a missing relay/CDP endpoint.
+                        Some(false) if is_extension => {
+                            saw_idle_extension = true;
+                            "relay idle".to_string()
+                        }
+                        Some(false) => "unhealthy".to_string(),
+                        None if is_extension => {
+                            saw_idle_extension = true;
+                            "no relay".to_string()
+                        }
+                        None => "stale".to_string(),
+                    };
                     let url = r.url.clone().unwrap_or_else(|| "-".to_string());
                     // Character-aware: byte slicing panicked on a CJK URL whose 47th byte is
                     // inside a character, and this table is printed by `discover` on a machine
                     // whose pages are often not ASCII.
-                    let url_display = truncate_for_table(&url, 48);
+                    let url_display = if no_urls {
+                        "-".to_string()
+                    } else {
+                        truncate_for_table(&url, 48)
+                    };
                     cli_println!(
                         "  {:<36} {:<14} {:<20} {:<10} {}",
                         r.session_id, conn, browser, health, url_display
                     );
                     summary.push((r.session_id.clone(), conn.to_string(), browser.to_string(), health, url));
+                }
+                if saw_idle_extension {
+                    cli_println!();
+                    cli_println!(
+                        "  `relay idle` / `no relay` on an extension session is normally the MV3 \
+                         service worker asleep;"
+                    );
+                    cli_println!(
+                        "  the next command reconnects it automatically. Re-attach only if that \
+                         reconnect fails."
+                    );
                 }
                 summary
             }
@@ -30530,33 +31457,186 @@ async fn handle_discover(
     };
 
     // ---- Section 4: recommended channel by task type ----
-    if !no_recommend {
-        emit_channel_recommendation(&cdp_browsers, &managed_sessions);
-    }
+    let recommendation = if !no_recommend {
+        emit_channel_recommendation(
+            &cdp_browsers,
+            &managed_sessions,
+            &managed_roots,
+            &inv_extensions,
+            &inv_rows,
+            for_hosts,
+            no_urls,
+        )
+    } else {
+        serde_json::Value::Null
+    };
+
+    // `discover --json`: one stable payload for agents with the same data the
+    // tables print. `cache_age_secs` is how old the reused client-side scan is
+    // (`null` when this run scanned), so a caller can decide to `--refresh`.
+    json_field("cdp_browsers", serde_json::Value::Array(cdp_json));
+    json_field("browser_inventory", serde_json::Value::Array(inventory_json));
+    json_field(
+        "sessions",
+        serde_json::Value::Array(
+            managed_sessions
+                .iter()
+                .map(|(session_id, kind, browser, health, url)| {
+                    json!({
+                        "session_id": session_id,
+                        "kind": kind,
+                        "browser": browser,
+                        "health": health,
+                        // `--no-urls`: a path can identify a document or account.
+                        "url": if no_urls { serde_json::Value::Null } else { json!(url) },
+                    })
+                })
+                .collect(),
+        ),
+    );
+    json_field("recommendation", recommendation);
+    json_field(
+        "cache_age_secs",
+        json!(cache_age.map(|age| age.as_secs_f64())),
+    );
 
     Ok(())
 }
 
-/// Classify a CDP browser's profile path into a human-readable label and
-/// its authorization tier (the second decision dimension).
+/// Normalized path for comparing profile directories across platforms.
 ///
-/// - `"default profile"` → authorization 🟡 (user's daily browser, risky to hijack)
-/// - anything else       → authorization 🟢 (dedicated automation browser)
-fn classify_cdp_profile(user_data_dir: Option<&str>) -> (&'static str, &'static str) {
-    match user_data_dir {
-        // Chrome/Edge default profile sits under `.../Chrome/User Data` or
-        // `.../Edge/User Data` — no `--user-data-dir` flag was passed when it
-        // started, so CDP would have been opened against the user's daily
-        // browser. This is authorization 🟡 (hijack risk).
-        Some(dir) if dir.contains("Chrome/User Data") || dir.contains("Edge/User Data") => {
-            ("default profile", "🟡 risky")
-        }
-        // Anything else was started with an explicit --user-data-dir → dedicated
-        // automation browser → authorization 🟢.
-        Some(_) => ("dedicated (custom)", "🟢 ok"),
-        // No path reported — cannot tell; treat as risky to be conservative.
-        None => ("(unknown)", "🟡 unknown"),
+/// Windows reports `\`, macOS/Linux `/`; comparing raw strings is exactly how
+/// the daily-profile guard stopped working on Windows (#669 follow-up).
+fn normalize_profile_path(dir: &str) -> String {
+    dir.replace('\\', "/")
+        .trim_end_matches('/')
+        .to_ascii_lowercase()
+}
+
+/// The profile roots Browser4 itself creates (`DEFAULT` context dir and the
+/// `SEQUENTIAL` rotation pool).
+///
+/// Resolved once per `discover` run: [daemon::profile_mode_dirs] walks the temp
+/// tree to locate the pool, so it must not run per browser row.
+fn browser4_managed_profile_roots() -> Vec<String> {
+    let dirs = daemon::profile_mode_dirs();
+    let mut roots = vec![normalize_profile_path(
+        &dirs.default_context_dir.display().to_string(),
+    )];
+    if let Some(pool) = dirs.sequential_pool_dir {
+        roots.push(normalize_profile_path(&pool.display().to_string()));
     }
+    roots
+}
+
+/// Whether `normalized` sits inside one of `roots`.
+fn profile_is_under(normalized: &str, roots: &[String]) -> bool {
+    roots.iter().any(|root| {
+        !root.is_empty()
+            && (normalized == root || normalized.starts_with(&format!("{root}/")))
+    })
+}
+
+/// Whether `url` belongs to `host` (scheme, path, query and port ignored).
+fn url_matches_host(url: &str, host: &str) -> bool {
+    let host = host
+        .trim()
+        .trim_start_matches(|c: char| c.is_whitespace())
+        .trim_end_matches('/')
+        .to_ascii_lowercase();
+    if host.is_empty() {
+        return false;
+    }
+    let Some((_, rest)) = url.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    let authority = authority.to_ascii_lowercase();
+    authority == host
+        || authority
+            .split(':')
+            .next()
+            .map(|bare| bare == host)
+            .unwrap_or(false)
+}
+
+/// Distinct hostnames across `urls`, in first-seen order, capped at `limit`.
+fn distinct_url_hosts(urls: &[String], limit: usize) -> Vec<String> {
+    let mut hosts: Vec<String> = Vec::new();
+    for host in urls.iter().filter_map(|url| url_host(url)) {
+        if hosts.len() >= limit {
+            break;
+        }
+        let host = host.to_ascii_lowercase();
+        if !hosts.contains(&host) {
+            hosts.push(host);
+        }
+    }
+    hosts
+}
+
+/// Profile layouts the browser uses when no `--user-data-dir` was chosen: the
+/// user's everyday Chrome/Edge installation.
+fn is_daily_browser_profile(normalized: &str) -> bool {
+    const SUFFIXES: &[&str] = &[
+        "/google/chrome/user data",
+        "/google/chrome beta/user data",
+        "/google/chrome dev/user data",
+        "/google/chrome for testing/user data",
+        "/microsoft/edge/user data",
+        "/microsoft/edge beta/user data",
+        "/microsoft/edge dev/user data",
+        "/microsoft/edge canary/user data",
+        // macOS / Linux roots: `…/Google/Chrome`, `~/.config/google-chrome`.
+        "/google/chrome",
+        "/google chrome",
+        "/google-chrome",
+        "/google-chrome-beta",
+        "/chromium",
+        "/microsoft/edge",
+        "/microsoft-edge",
+        "/microsoft-edge-beta",
+    ];
+    SUFFIXES.iter().any(|suffix| normalized.ends_with(suffix))
+}
+
+/// Classify a CDP browser's profile path into a human-readable label and its
+/// authorization tier (the second decision dimension).
+///
+/// - inside a Browser4-managed root → 🟢 safe automation resource
+/// - a browser's default profile → 🟡 risky (the user's daily logins)
+/// - any other custom dir → 🟡 (dedicated, but ownership is unknown — it may be
+///   a hand-made profile with logins)
+/// - no path at all → 🟡 unknown
+///
+/// Only a Browser4-managed directory is safe enough for 🟢: a custom
+/// `--user-data-dir` used to be labelled "dedicated → 🟢", which made the
+/// recommendation treat a user's private profile as disposable.
+fn classify_cdp_profile(
+    user_data_dir: Option<&str>,
+    managed_roots: &[String],
+) -> (&'static str, &'static str) {
+    let Some(dir) = user_data_dir else {
+        return ("(unknown)", "🟡 unknown");
+    };
+    let normalized = normalize_profile_path(dir);
+    if profile_is_under(&normalized, managed_roots) {
+        return ("browser4-managed", "🟢 ok");
+    }
+    if is_daily_browser_profile(&normalized) {
+        return ("default profile", "🟡 risky");
+    }
+    ("custom (not Browser4)", "🟡 custom")
+}
+
+/// A profile that is safe to reuse without touching the user's daily browser.
+///
+/// Browser4-managed profiles obviously qualify; a custom profile is also a
+/// dedicated resource (it was created for automation), but it is a weaker
+/// tier — see [classify_cdp_profile].
+fn cdp_profile_is_dedicated(label: &str) -> bool {
+    label == "browser4-managed" || label.starts_with("custom")
 }
 
 /// Print the effective-tier recommendation for login-needed vs no-login
@@ -30564,7 +31644,12 @@ fn classify_cdp_profile(user_data_dir: Option<&str>) -> (&'static str, &'static 
 fn emit_channel_recommendation(
     cdp_browsers: &[daemon::DiscoveredBrowser],
     managed_sessions: &[(String, String, String, String, String)],
-) {
+    managed_roots: &[String],
+    inv_extensions: &[BrowserExtensionStatus],
+    inv_rows: &[daemon::SystemBrowserRow],
+    for_hosts: &[String],
+    no_urls: bool,
+) -> serde_json::Value {
     cli_println!();
     cli_println!("{}", DISCOVER_RECOMMENDATION_HEADER);
     cli_println!("");
@@ -30574,20 +31659,63 @@ fn emit_channel_recommendation(
     cli_println!("  ✗ = do not pick (hijacks user's daily browser when it buys nothing)");
     cli_println!("");
 
-    let dedicated_cdp: Vec<&daemon::DiscoveredBrowser> = cdp_browsers
+    let mut dedicated_cdp: Vec<&daemon::DiscoveredBrowser> = cdp_browsers
         .iter()
         .filter(|b| {
-            classify_cdp_profile(b.user_data_dir.as_deref()).1.starts_with("🟢")
+            cdp_profile_is_dedicated(
+                classify_cdp_profile(b.user_data_dir.as_deref(), managed_roots).0,
+            )
         })
         .collect();
+    // Instances that already have the requested host(s) open come first: an
+    // open tab is the best offline evidence of where the human logged in, and
+    // for a multi-site task the instance covering the most sites wins.
+    if !for_hosts.is_empty() {
+        dedicated_cdp.sort_by_key(|b| {
+            std::cmp::Reverse(
+                for_hosts
+                    .iter()
+                    .filter(|host| b.page_urls.iter().any(|url| url_matches_host(url, host)))
+                    .count(),
+            )
+        });
+    }
     let healthy_managed: Vec<&String> = managed_sessions
         .iter()
         .filter(|(_, _, _, health, _)| health == "healthy")
         .map(|(name, _, _, _, _)| name)
         .collect();
-    let daily_available = cdp_browsers
+    // A browser that may hold the user's real logins: a default profile was
+    // found, or some family's profile records the Browser4 Extension. A bare
+    // `(unknown)` is not proof — it used to make the hijack warning fire on
+    // machines that only had automation browsers.
+    let default_profile_available = cdp_browsers.iter().any(|b| {
+        classify_cdp_profile(b.user_data_dir.as_deref(), managed_roots).0 == "default profile"
+    });
+    // Every family that actually has the extension installed. Reporting only the
+    // first one made a machine with Chrome and Edge both equipped always say
+    // "attach --extension chrome", even when the site was open in Edge.
+    let extension_families: Vec<&str> = inv_extensions
         .iter()
-        .any(|b| classify_cdp_profile(b.user_data_dir.as_deref()).1.starts_with("🟡"));
+        .filter(|ext| ext.supported && ext.extension_id.is_some())
+        // The emitted value must be a channel `--extension` accepts, not the
+        // inventory's family name: Edge is `msedge`, and the relay is not
+        // exercised in Brave at all (`--extension brave` is refused).
+        .filter_map(|ext| daemon::channel_name_for_family(ext.family))
+        .filter(|channel| channel.starts_with("chrome") || channel.starts_with("msedge"))
+        .collect();
+    // A Chromium family that is installed, running, and exposes no debug port
+    // is somebody's normal browsing session. Without this, the hijack warning
+    // depended entirely on the extension being installed: a daily browser
+    // without it was invisible, so `avoid` never fired.
+    let daily_profile_running = inv_rows.iter().any(|row| {
+        matches!(row.family, "chrome" | "edge" | "brave")
+            && row.installed
+            && row.running_processes > 0
+            && row.debug_ports.is_empty()
+    });
+    let daily_available =
+        default_profile_available || !extension_families.is_empty() || daily_profile_running;
 
     cli_println!("  --- No login needed (public pages, docs, price checks) ---");
     cli_println!("");
@@ -30598,6 +31726,19 @@ fn emit_channel_recommendation(
             first.port,
             attach_reuse_note(&format!("http://localhost:{}", first.port))
         );
+        // Reusing it puts this task's tabs in the same browser as those pages.
+        // For a batch job that is a real cost, so name it instead of leaving
+        // the trade-off to the reader.
+        if !no_urls {
+            let hosts = distinct_url_hosts(&first.page_urls, 3);
+            if !hosts.is_empty() {
+                cli_println!(
+                    "    note: it already has {} open — for a batch job `open --headless` keeps \
+                     those tabs out of the crawl",
+                    hosts.join(", ")
+                );
+            }
+        }
     }
     if !healthy_managed.is_empty() {
         cli_println!("  🟡 -s {} goto <url>  (reuse healthy managed session)", healthy_managed[0]);
@@ -30630,7 +31771,16 @@ fn emit_channel_recommendation(
         had_something = true;
     }
     cli_println!("  🟡 state load <file>  (restore cookies from a saved state file)");
-    if daily_available {
+    for family in &extension_families {
+        let family = *family;
+        cli_println!(
+            "  🟡 attach --extension {family}  (Browser4 Extension found in {}'s profile — \
+             login lives in the daily browser; highest auth risk, lowest resource)",
+            channel_browser_label(Some(family))
+        );
+        had_something = true;
+    }
+    if extension_families.is_empty() && default_profile_available {
         cli_println!("  🟡 attach --extension [channel]  (login ONLY lives in the user's daily browser — highest auth risk, lowest resource)");
         had_something = true;
     }
@@ -30639,6 +31789,99 @@ fn emit_channel_recommendation(
         cli_println!("    open --headed, let the human log in once, then persist it");
         cli_println!("    (-s <name> keeps the profile; state save captures cookies for later)");
     }
+
+    // Machine-readable form of the same decision, so an agent does not parse
+    // the prose above.
+    let no_login: Vec<String> = {
+        let mut choices: Vec<String> = dedicated_cdp
+            .iter()
+            .map(|b| format!("attach --cdp {}", b.port))
+            .collect();
+        choices.extend(healthy_managed.iter().map(|name| format!("-s {name} goto <url>")));
+        choices.push("open --headless <url>".to_string());
+        choices
+    };
+    let login: Vec<String> = {
+        let mut choices: Vec<String> = dedicated_cdp
+            .iter()
+            .map(|b| format!("attach --cdp {}", b.port))
+            .collect();
+        choices.extend(healthy_managed.iter().map(|name| format!("-s {name} goto <url>")));
+        choices.push("state load <file>".to_string());
+        for family in &extension_families {
+            choices.push(format!("attach --extension {family}"));
+        }
+        if extension_families.is_empty() && default_profile_available {
+            choices.push("attach --extension [channel]".to_string());
+        }
+        choices
+    };
+    // Detectability is the third dimension the tier labels above do not cover:
+    // a headless instance can be refused or challenged by bot-protected sites
+    // long before authorization matters.
+    let headless_count = cdp_browsers.iter().filter(|b| b.headless).count();
+    if headless_count > 0 {
+        cli_println!();
+        cli_println!(
+            "  ⚠ {headless_count} headless instance(s): bot-protected sites flag headless mode \
+             — prefer a headed instance."
+        );
+    }
+
+    json!({
+        "no_login": {
+            "primary": no_login.first(),
+            "alternatives": no_login,
+            "avoid": if daily_available {
+                vec!["attach --extension".to_string()]
+            } else {
+                Vec::new()
+            },
+        },
+        "login": {
+            "primary": login.first(),
+            "alternatives": login,
+            "nothing_logged_in": !had_something,
+        },
+        "detectability": {
+            "headless_instances": headless_count,
+        },
+        "for_host": for_hosts.first(),
+        "for_hosts": for_hosts,
+        "targets": for_hosts
+            .iter()
+            .map(|host| {
+                json!({
+                    "host": host,
+                    "ports": cdp_browsers
+                        .iter()
+                        .filter(|b| b.page_urls.iter().any(|url| url_matches_host(url, host)))
+                        .map(|b| b.port)
+                        .collect::<Vec<u16>>(),
+                })
+            })
+            .collect::<Vec<_>>(),
+        "target_open_ports": cdp_browsers
+            .iter()
+            .filter(|b| {
+                for_hosts
+                    .iter()
+                    .any(|host| b.page_urls.iter().any(|url| url_matches_host(url, host)))
+            })
+            .map(|b| b.port)
+            .collect::<Vec<u16>>(),
+        "covering_ports": cdp_browsers
+            .iter()
+            .filter(|b| {
+                !for_hosts.is_empty()
+                    && for_hosts
+                        .iter()
+                        .all(|host| b.page_urls.iter().any(|url| url_matches_host(url, host)))
+            })
+            .map(|b| b.port)
+            .collect::<Vec<u16>>(),
+        "daily_browser_running": daily_available,
+    })
 }
 
 async fn handle_status(
@@ -30833,6 +32076,17 @@ async fn handle_status(
         cli_println!("  Name: {}", name);
         cli_println!("  Session ID: {}", sid);
         cli_println!("  Status: {}", status);
+        // A stale extension session is not the same failure as a missing relay:
+        // the MV3 service worker sleeps when idle and the next command wakes it.
+        let extension_session = state.kind == crate::state::SessionKind::ExtensionAttached
+            || record
+                .and_then(|r| r.kind.as_deref())
+                .map(|kind| kind == "EXTENSION_ATTACHED")
+                .unwrap_or(false);
+        let status_note = extension_stale_status_note(status, extension_session);
+        if let Some(note) = status_note {
+            cli_println!("  Status note: {}", note);
+        }
         cli_println!("  Display: {}", display);
         cli_println!("  Connection: {}", conn);
         cli_println!("  Next open: {}", next_open);
@@ -30842,6 +32096,7 @@ async fn handle_status(
                 "name": name,
                 "session_id": sid,
                 "status": status,
+                "status_note": status_note,
                 "display_mode": display.to_lowercase(),
                 "connection": conn,
                 "next_open": next_open,
@@ -34471,6 +35726,18 @@ fn rewrite_prefixed_command(args: &[String]) -> Option<Vec<String>> {
         }
         return None;
     }
+    // `code shell output|status|kill|wait` are two-level subcommands — rewrite to the flat
+    // `code-shell-<verb>` form so dispatch matches them. Any other third token is the shell
+    // command itself (`code shell "ls -la"`), which must stay positional.
+    if prefix == "code" && sub == "shell" {
+        if let Some(verb) = args.get(2) {
+            if ["output", "status", "kill", "wait"].contains(&verb.as_str()) {
+                let mut rewritten = vec![format!("code-shell-{}", verb)];
+                rewritten.extend(args[3..].iter().cloned());
+                return Some(rewritten);
+            }
+        }
+    }
     let rewritten_command = match prefix {
         "swarm" => format!("swarm-{}", sub),
         "agent" => format!("agent-{}", sub),
@@ -34493,6 +35760,7 @@ fn preferred_spaced_command_form(command: &str) -> Option<&'static str> {
         "auth-check" => Some("auth check"),
         "agent-run" => Some("agent run"),
         "agent-status" => Some("agent status"),
+        "agent-answer" => Some("agent answer"),
         "agent-supervise" => Some("agent supervise"),
         "agent-trace" => Some("agent trace"),
         "agent-result" => Some("agent result"),
@@ -35866,6 +37134,27 @@ fn main() {
     std::process::exit(exit_code);
 }
 
+/// The remedy line for an element ref that died with the previous page change.
+const STALE_REF_HINT: &str = "Refs expire after page changes — re-run `snapshot` to get fresh refs.";
+
+/// Return the stale-ref remedy when a failure came back as a bare CDP node-id
+/// error.
+///
+/// `click` / `fill` / `type` / ... target refs by backend node id, so a ref from a
+/// previous page state fails with "no node with given id" and nothing that says
+/// what to do next. `get` already appends its own hint before reaching here, so
+/// this only fills the gap for the interaction path and stays silent otherwise.
+fn stale_ref_hint_for(message: &str) -> Option<&'static str> {
+    if message.contains(STALE_REF_HINT) {
+        return None;
+    }
+    if message.to_ascii_lowercase().contains("no node with given id") {
+        Some(STALE_REF_HINT)
+    } else {
+        None
+    }
+}
+
 /// Render a CLI error in the active output mode (JSON envelope or plain text)
 /// and return the process exit code.
 fn render_cli_error(json_mode: bool, command: &str, err: CliError) -> i32 {
@@ -35876,6 +37165,13 @@ fn render_cli_error(json_mode: bool, command: &str, err: CliError) -> i32 {
     if message.is_empty() {
         return err.code() as i32;
     }
+    // A stale ref is a recoverable mistake, not a dead end: attach the remedy so
+    // the failure is actionable in both output modes.
+    let message = match stale_ref_hint_for(message) {
+        Some(hint) => format!("{message}\n{hint}"),
+        None => message.to_string(),
+    };
+    let message = message.as_str();
     // json_mode covers global --json; json_active() covers subcommand-level
     // --json (e.g. "tab-list --json") which enables JSON inside run().
     if json_mode || json_active() {
@@ -36814,7 +38110,40 @@ async fn run(
                 .get("no_recommend")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            handle_discover(&client, &base_url, no_recommend).await?;
+            let refresh = tool_params
+                .get("refresh")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let no_urls = tool_params
+                .get("no_urls")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            // `--for-host` is repeatable: a multi-site task asks "which single
+            // browser already covers all of these", so every host must survive
+            // parsing (it becomes a JSON array when repeated).
+            let for_hosts: Vec<String> = match tool_params.get("for_hosts") {
+                Some(serde_json::Value::Array(values)) => values
+                    .iter()
+                    .filter_map(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect(),
+                _ => tool_params
+                    .get("for_host")
+                    .and_then(|v| v.as_str())
+                    .map(|s| vec![s.trim().to_string()])
+                    .filter(|hosts| hosts.iter().all(|h| !h.is_empty()))
+                    .unwrap_or_default(),
+            };
+            handle_discover(
+                &client,
+                &base_url,
+                no_recommend,
+                refresh,
+                &for_hosts,
+                no_urls,
+            )
+            .await?;
         }
         "list" => {
             let browsers = tool_params
@@ -37531,6 +38860,9 @@ async fn run(
         "agent-status" => {
             handle_agent_status(&client, &base_url, &tool_params).await?;
         }
+        "agent-answer" => {
+            handle_agent_answer(&client, &base_url, &tool_params).await?;
+        }
         "agent-supervise" => {
             handle_agent_supervise(&client, &base_url, &tool_params).await?;
         }
@@ -38245,6 +39577,7 @@ async fn run(
         | "code-delete" | "code-copy" | "code-move" | "code-list"
         | "code-stat" | "code-glob" | "code-grep" | "code-mkdir"
         | "code-diff" | "code-changes" | "code-shell" | "code-scaffold"
+        | "code-shell-output" | "code-shell-status" | "code-shell-kill" | "code-shell-wait"
         | "code-validate" | "code-mvn" | "code-run" | "code-devtask"
         | "code-verify"
         | "code-resume"
@@ -39464,8 +40797,7 @@ mod tests {
     /// don't race with each other or with other tests that read `current_dir`.
     static CWD_MUTEX: Mutex<()> = Mutex::new(());
 
-    fn test_temp_dir() -> TempDir {
-        let root = std::env::temp_dir()
+    fn test_temp_dir() -> TempDir {        let root = std::env::temp_dir()
             .join("browser4")
             .join("browser4-cli")
             .join("main-tests");
@@ -39749,11 +41081,11 @@ mod tests {
     #[test]
     fn resolve_cdp_endpoint_http_url_passes_through() {
         assert_eq!(
-            resolve_cdp_endpoint("http://localhost:9222").unwrap(),
+            resolve_cdp_endpoint("http://localhost:9222", CdpFormat::Auto).unwrap(),
             "http://localhost:9222"
         );
         assert_eq!(
-            resolve_cdp_endpoint("https://browser.example.com:9222").unwrap(),
+            resolve_cdp_endpoint("https://browser.example.com:9222", CdpFormat::Auto).unwrap(),
             "https://browser.example.com:9222"
         );
     }
@@ -39763,12 +41095,48 @@ mod tests {
         // A browser-level socket is attachable as-is: it is the only endpoint
         // Chrome's built-in remote debugging publishes.
         assert_eq!(
-            resolve_cdp_endpoint("ws://localhost:9222/devtools/browser/d7504e91-bbf6").unwrap(),
+            resolve_cdp_endpoint(
+                "ws://localhost:9222/devtools/browser/d7504e91-bbf6",
+                CdpFormat::Auto
+            )
+            .unwrap(),
             "ws://localhost:9222/devtools/browser/d7504e91-bbf6"
         );
         assert_eq!(
-            resolve_cdp_endpoint("  wss://cloud.example.com/devtools/browser/x  ").unwrap(),
+            resolve_cdp_endpoint("  wss://cloud.example.com/devtools/browser/x  ", CdpFormat::Auto)
+                .unwrap(),
             "wss://cloud.example.com/devtools/browser/x"
+        );
+    }
+
+    #[test]
+    fn resolve_cdp_endpoint_explicit_browser_format_keeps_an_opaque_provider_path() {
+        // A hosted provider exposes its browser-level socket under its own route
+        // and carries the credential in the query string. Classified by path it
+        // would be reduced to `https://host:9443`, i.e. probed as an HTTP
+        // endpoint that nothing answers — the reported timeout.
+        let opaque = "wss://browser.cloud.example.com:9443/browser-run?browser=kitesurf&token=abc";
+        assert_eq!(
+            resolve_cdp_endpoint(opaque, CdpFormat::Browser).unwrap(),
+            opaque
+        );
+        // …and the same value under the default inference is a host:port hint.
+        assert_eq!(
+            resolve_cdp_endpoint(opaque, CdpFormat::Auto).unwrap(),
+            "https://browser.cloud.example.com:9443"
+        );
+    }
+
+    #[test]
+    fn resolve_cdp_endpoint_explicit_page_format_overrides_a_browser_path() {
+        // The caller's word wins even when the path looks like a browser socket.
+        assert_eq!(
+            resolve_cdp_endpoint(
+                "ws://localhost:9222/devtools/browser/x",
+                CdpFormat::Page
+            )
+            .unwrap(),
+            "http://localhost:9222"
         );
     }
 
@@ -39777,24 +41145,26 @@ mod tests {
         // A page-level socket carries one tab and still goes through the
         // HTTP-discovery path, which reuses its host:port.
         assert_eq!(
-            resolve_cdp_endpoint("ws://localhost:9222/devtools/page/ABC").unwrap(),
+            resolve_cdp_endpoint("ws://localhost:9222/devtools/page/ABC", CdpFormat::Auto).unwrap(),
             "http://localhost:9222"
         );
         assert_eq!(
-            resolve_cdp_endpoint("ws://127.0.0.1:9223").unwrap(),
+            resolve_cdp_endpoint("ws://127.0.0.1:9223", CdpFormat::Auto).unwrap(),
             "http://127.0.0.1:9223"
         );
     }
 
     #[test]
-    fn resolve_cdp_endpoint_wss_url_converts_to_http() {
+    fn resolve_cdp_endpoint_wss_url_converts_to_https() {
+        // A `wss://` endpoint speaks TLS: its discovery endpoint is `https://`.
+        // Mapping it to `http://` probed the plain-HTTP port of a TLS service.
         assert_eq!(
-            resolve_cdp_endpoint("wss://localhost:9222").unwrap(),
-            "http://localhost:9222"
+            resolve_cdp_endpoint("wss://localhost:9443", CdpFormat::Auto).unwrap(),
+            "https://localhost:9443"
         );
         // ws without explicit port defaults to 9222
         assert_eq!(
-            resolve_cdp_endpoint("ws://localhost").unwrap(),
+            resolve_cdp_endpoint("ws://localhost", CdpFormat::Auto).unwrap(),
             "http://localhost:9222"
         );
     }
@@ -39802,11 +41172,11 @@ mod tests {
     #[test]
     fn resolve_cdp_endpoint_bare_port() {
         assert_eq!(
-            resolve_cdp_endpoint("9222").unwrap(),
+            resolve_cdp_endpoint("9222", CdpFormat::Auto).unwrap(),
             "http://localhost:9222"
         );
         assert_eq!(
-            resolve_cdp_endpoint("9223").unwrap(),
+            resolve_cdp_endpoint("9223", CdpFormat::Auto).unwrap(),
             "http://localhost:9223"
         );
     }
@@ -39814,18 +41184,56 @@ mod tests {
     #[test]
     fn resolve_cdp_endpoint_host_port() {
         assert_eq!(
-            resolve_cdp_endpoint("localhost:9222").unwrap(),
+            resolve_cdp_endpoint("localhost:9222", CdpFormat::Auto).unwrap(),
             "http://localhost:9222"
         );
         assert_eq!(
-            resolve_cdp_endpoint("192.168.1.5:9222").unwrap(),
+            resolve_cdp_endpoint("192.168.1.5:9222", CdpFormat::Auto).unwrap(),
             "http://192.168.1.5:9222"
         );
     }
 
     #[test]
     fn resolve_cdp_endpoint_invalid_port() {
-        assert!(resolve_cdp_endpoint("99999").is_err());
+        assert!(resolve_cdp_endpoint("99999", CdpFormat::Auto).is_err());
+    }
+
+    #[test]
+    fn cdp_format_parses_only_the_documented_words() {
+        assert_eq!(CdpFormat::parse("auto").unwrap(), CdpFormat::Auto);
+        assert_eq!(CdpFormat::parse(" BROWSER ").unwrap(), CdpFormat::Browser);
+        assert_eq!(CdpFormat::parse("Page").unwrap(), CdpFormat::Page);
+        let error = CdpFormat::parse("socket").unwrap_err();
+        assert!(
+            error.contains("Invalid --cdp-format: socket") && error.contains("browser"),
+            "a typo must be refused with the accepted values, got: {error}"
+        );
+    }
+
+    #[test]
+    fn opaque_browser_socket_hint_only_fires_for_an_unclassified_ws_url() {
+        let opaque = "wss://provider.example.com/browser-run?token=abc";
+        let hint = opaque_browser_socket_hint(Some(opaque), CdpFormat::Auto)
+            .expect("an opaque ws URL under auto classification needs the hint");
+        assert!(hint.contains("--cdp-format browser"), "got: {hint}");
+
+        // Chrome's own route is classified correctly already.
+        assert_eq!(
+            opaque_browser_socket_hint(
+                Some("ws://127.0.0.1:9222/devtools/browser/x"),
+                CdpFormat::Auto
+            ),
+            None
+        );
+        // An explicit decision has nothing to hint about.
+        assert_eq!(opaque_browser_socket_hint(Some(opaque), CdpFormat::Browser), None);
+        assert_eq!(opaque_browser_socket_hint(Some(opaque), CdpFormat::Page), None);
+        // Non-WebSocket inputs never reach the classification branch.
+        assert_eq!(
+            opaque_browser_socket_hint(Some("http://localhost:9222"), CdpFormat::Auto),
+            None
+        );
+        assert_eq!(opaque_browser_socket_hint(None, CdpFormat::Auto), None);
     }
 
     // -----------------------------------------------------------------------
@@ -40803,6 +42211,29 @@ mod tests {
         assert!(css_lines[0].contains("No elements matched \"#result-data\"."));
     }
 
+    #[test]
+    fn stale_ref_hint_covers_interaction_failures() {
+        // A ref that died with the page change comes back as a bare CDP error.
+        let hint = stale_ref_hint_for("CDP_ERROR: no node with given id").unwrap();
+        assert!(hint.contains("re-run `snapshot`"), "got: {hint}");
+        // `get` already appended the hint; never add it twice.
+        let already = format!("No elements matched \"e5\". {STALE_REF_HINT}");
+        assert!(stale_ref_hint_for(&already).is_none());
+        // Ordinary failures get nothing appended.
+        assert!(stale_ref_hint_for("USAGE_ERROR: unknown option --foo").is_none());
+    }
+
+    #[test]
+    fn large_text_notice_fires_only_past_the_budget() {
+        assert!(large_text_notice(LARGE_TEXT_NOTICE_BYTES).is_none());
+        let notice =
+            large_text_notice(LARGE_TEXT_NOTICE_BYTES + 1).expect("an oversized read must warn");
+        assert!(
+            notice.contains("--page") && notice.contains("KB"),
+            "got: {notice}"
+        );
+    }
+
     /// The mode is encoded in the MCP tool name (commands.rs sends only
     /// attrName/propName), so `handle_get` must infer it — reading only `mode`
     /// fell back to "text" and the attr/property wording never ran.
@@ -41528,8 +42959,9 @@ mod tests {
     fn build_attach_browser_params_threads_named_session_id() {
         // Two named attaches must carry distinct session ids so the backend gives
         // them distinct sessions instead of one shared DEFAULT slot.
-        let good = build_attach_browser_params("http://127.0.0.1:2512", Some("good"), None, false);
-        let ch = build_attach_browser_params("http://127.0.0.1:1576", Some("ch"), None, false);
+        let good =
+            build_attach_browser_params("http://127.0.0.1:2512", Some("good"), None, false, None);
+        let ch = build_attach_browser_params("http://127.0.0.1:1576", Some("ch"), None, false, None);
         assert_eq!(good["cdpEndpoint"], json!("http://127.0.0.1:2512"));
         assert_eq!(good["sessionId"], json!("good"));
         assert_eq!(ch["sessionId"], json!("ch"));
@@ -41538,11 +42970,12 @@ mod tests {
 
     #[test]
     fn build_attach_browser_params_defaults_to_default_session_id() {
-        let params = build_attach_browser_params("http://127.0.0.1:9222", None, None, false);
+        let params = build_attach_browser_params("http://127.0.0.1:9222", None, None, false, None);
         assert_eq!(params["sessionId"], json!("default"));
 
         // Blank/whitespace names must not create an oddly-named session.
-        let blank = build_attach_browser_params("http://127.0.0.1:9222", Some("   "), None, false);
+        let blank =
+            build_attach_browser_params("http://127.0.0.1:9222", Some("   "), None, false, None);
         assert_eq!(blank["sessionId"], json!("default"));
     }
 
@@ -41557,18 +42990,22 @@ mod tests {
             Some("work"),
             Some("msedge"),
             false,
+            None,
         );
         assert_eq!(channel["channel"], json!("msedge"));
         assert_eq!(channel["cdpEndpoint"], json!("http://127.0.0.1:9222"));
         assert_eq!(channel["sessionId"], json!("work"));
 
-        let explicit = build_attach_browser_params("http://127.0.0.1:9222", None, None, false);
+        let explicit =
+            build_attach_browser_params("http://127.0.0.1:9222", None, None, false, None);
         assert!(explicit.get("channel").is_none());
 
         // A padded channel is sent trimmed; a blank one is omitted entirely.
-        let padded = build_attach_browser_params("http://127.0.0.1:9222", None, Some(" edge "), false);
+        let padded =
+            build_attach_browser_params("http://127.0.0.1:9222", None, Some(" edge "), false, None);
         assert_eq!(padded["channel"], json!("edge"));
-        let blank = build_attach_browser_params("http://127.0.0.1:9222", None, Some("  "), false);
+        let blank =
+            build_attach_browser_params("http://127.0.0.1:9222", None, Some("  "), false, None);
         assert!(blank.get("channel").is_none());
     }
 
@@ -41576,12 +43013,34 @@ mod tests {
     fn build_attach_browser_params_threads_create_tab_only_when_requested() {
         // `--create-tab` is the explicit authorization to open the first page
         // tab; an attach that did not pass it must not gain that ability.
-        let with_flag = build_attach_browser_params("http://127.0.0.1:9222", None, None, true);
+        let with_flag =
+            build_attach_browser_params("http://127.0.0.1:9222", None, None, true, None);
         assert_eq!(with_flag["createTab"], json!(true));
         assert_eq!(with_flag["cdpEndpoint"], json!("http://127.0.0.1:9222"));
 
-        let without = build_attach_browser_params("http://127.0.0.1:9222", None, None, false);
+        let without =
+            build_attach_browser_params("http://127.0.0.1:9222", None, None, false, None);
         assert!(without.get("createTab").is_none());
+    }
+
+    #[test]
+    fn build_attach_browser_params_threads_an_explicit_cdp_format() {
+        // The backend needs the caller's classification: it cannot tell a hosted
+        // provider's browser-level socket from a page-level one by path either.
+        let browser = build_attach_browser_params(
+            "wss://provider.example.com/browser-run?token=abc",
+            None,
+            None,
+            false,
+            Some(CdpFormat::Browser),
+        );
+        assert_eq!(browser["cdpFormat"], json!("browser"));
+
+        // The default inference is not sent at all, so an older backend keeps
+        // working exactly as before.
+        let auto =
+            build_attach_browser_params("http://127.0.0.1:9222", None, None, false, None);
+        assert!(auto.get("cdpFormat").is_none());
     }
 
     #[test]
@@ -42934,6 +44393,33 @@ mod tests {
 
         // Bare `code` without a subcommand should not be rewritten.
         assert!(rewrite_prefixed_command(&["code".to_string()]).is_none());
+    }
+
+    #[test]
+    fn rewrite_prefixed_command_supports_code_shell_session_subcommands() {
+        for verb in ["output", "status", "kill", "wait"] {
+            let rewritten = rewrite_prefixed_command(&[
+                "code".to_string(),
+                "shell".to_string(),
+                verb.to_string(),
+                "devshell-1".to_string(),
+                "--offset".to_string(),
+                "100".to_string(),
+            ])
+            .unwrap();
+            assert_eq!(rewritten[0], format!("code-shell-{}", verb));
+            assert_eq!(rewritten[1], "devshell-1");
+            assert_eq!(rewritten[2], "--offset");
+        }
+
+        // A third token that is not a session verb is the shell command itself.
+        let rewritten = rewrite_prefixed_command(&[
+            "code".to_string(),
+            "shell".to_string(),
+            "kill".to_string(),
+        ])
+        .unwrap();
+        assert_eq!(rewritten[0], "code-shell-kill");
     }
 
     #[test]
@@ -45299,6 +46785,111 @@ linkGroups:
         );
         assert!(!session_is_active_in_records(&records, "session-1"));
         assert!(session_is_active_in_records(&records, "session-2"));
+    }
+
+    #[test]
+    fn extension_stale_status_note_explains_mv3_instead_of_a_broken_extension() {
+        let note = extension_stale_status_note("Stale", true).expect("stale extension has a note");
+        assert!(note.contains("MV3 service worker"), "{note}");
+        assert!(note.contains("reconnect"), "{note}");
+
+        // Only extension sessions get the note; a stale CDP session and an
+        // active extension are different states.
+        assert!(extension_stale_status_note("Stale", false).is_none());
+        assert!(extension_stale_status_note("Active", true).is_none());
+        assert!(extension_stale_status_note("Unknown", true).is_none());
+    }
+
+    #[test]
+    fn url_matches_host_ignores_scheme_port_userinfo_and_path() {
+        assert!(url_matches_host("https://example.com/a/b?q=1", "example.com"));
+        assert!(url_matches_host(
+            "http://user:pw@Example.COM:8080/x",
+            "example.com"
+        ));
+        assert!(url_matches_host("https://x.test/", "x.test/"));
+        assert!(!url_matches_host("https://notexample.com/", "example.com"));
+        assert!(!url_matches_host("about:blank", "example.com"));
+        assert!(!url_matches_host("https://example.com/", ""));
+    }
+
+    #[test]
+    fn distinct_url_hosts_dedupes_orders_and_caps() {
+        let urls = vec![
+            "https://x.com/home".to_string(),
+            "https://X.com/other".to_string(),
+            "https://www.zhipin.com/web/geek/chat".to_string(),
+            "https://weibo.com/u/1".to_string(),
+            "about:blank".to_string(),
+        ];
+        assert_eq!(
+            distinct_url_hosts(&urls, 3),
+            vec!["x.com", "www.zhipin.com", "weibo.com"]
+        );
+        // The cap is what keeps the reuse note on one line.
+        assert_eq!(distinct_url_hosts(&urls, 1), vec!["x.com"]);
+        assert!(distinct_url_hosts(&[], 3).is_empty());
+    }
+
+    #[test]
+    fn classify_cdp_profile_recognises_daily_profiles_on_every_platform() {
+        // The old check compared "Chrome/User Data" against a Windows path that
+        // uses `\`, so the user's daily browser was labelled a dedicated
+        // automation profile (🟢) on every Windows machine.
+        let cases = [
+            r"C:\Users\me\AppData\Local\Google\Chrome\User Data",
+            r"C:\Users\me\AppData\Local\Microsoft\Edge\User Data",
+            "/Users/me/Library/Application Support/Google/Chrome",
+            "/Users/me/Library/Application Support/Microsoft/Edge",
+            "/home/me/.config/google-chrome",
+            "/home/me/.config/microsoft-edge",
+            // A trailing separator must not defeat the match.
+            r"D:\Users\me\AppData\Local\Google\Chrome\User Data\",
+        ];
+        for dir in cases {
+            assert_eq!(
+                ("default profile", "🟡 risky"),
+                classify_cdp_profile(Some(dir), &[]),
+                "{dir}"
+            );
+        }
+    }
+
+    #[test]
+    fn classify_cdp_profile_only_marks_browser4_roots_as_safe() {
+        let roots = vec!["d:/browser4/app/browser/chrome/default".to_string()];
+
+        assert_eq!(
+            ("browser4-managed", "🟢 ok"),
+            classify_cdp_profile(
+                Some(r"D:\browser4\app\browser\chrome\default\PULSAR_CHROME"),
+                &roots
+            )
+        );
+        // A sibling whose name merely starts with the root's name is NOT inside
+        // it — a prefix check without the separator would have said it was.
+        assert_eq!(
+            ("custom (not Browser4)", "🟡 custom"),
+            classify_cdp_profile(Some(r"D:\browser4\app\browser\chrome\default2"), &roots)
+        );
+        // A hand-made profile may hold real logins: never advertise it as 🟢.
+        assert_eq!(
+            ("custom (not Browser4)", "🟡 custom"),
+            classify_cdp_profile(Some(r"C:\playwright\profile"), &roots)
+        );
+        assert_eq!(
+            ("(unknown)", "🟡 unknown"),
+            classify_cdp_profile(None, &roots)
+        );
+    }
+
+    #[test]
+    fn cdp_profile_tiers_drive_dedicated_and_daily_buckets() {
+        // Dedicated: reuse is fine, no new process.
+        assert!(cdp_profile_is_dedicated("browser4-managed"));
+        assert!(cdp_profile_is_dedicated("custom (not Browser4)"));
+        assert!(!cdp_profile_is_dedicated("default profile"));
+        assert!(!cdp_profile_is_dedicated("(unknown)"));
     }
 
     #[test]
@@ -52556,6 +54147,50 @@ linkGroups:
     }
 
     // -----------------------------------------------------------------------
+    // swarm_effective_limits tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn swarm_effective_limits_echoes_the_backends_clamped_values() {
+        let concurrency = json!({
+            "channel": "moli",
+            "maxOpenTabs": "1",
+            "maxBrowserContexts": "1",
+        });
+
+        let (tabs, contexts, note) = swarm_effective_limits("6", "2", Some(&concurrency));
+
+        assert_eq!(tabs, "1", "the echoed tab count must be the effective one");
+        assert_eq!(contexts, "1", "the echoed context count must be the effective one");
+        let note = note.expect("a clamp must be explained");
+        assert!(note.contains("1 page(s) at a time"), "{note}");
+        assert!(note.contains("the 'moli' engine"), "{note}");
+        assert!(note.contains("requested contexts=2, max-tabs=6"), "{note}");
+    }
+
+    #[test]
+    fn swarm_effective_limits_is_silent_when_nothing_was_clamped() {
+        let concurrency = json!({
+            "channel": "chrome",
+            "maxOpenTabs": "6",
+            "maxBrowserContexts": "2",
+        });
+
+        let (tabs, contexts, note) = swarm_effective_limits("6", "2", Some(&concurrency));
+
+        assert_eq!((tabs.as_str(), contexts.as_str()), ("6", "2"));
+        assert!(note.is_none(), "an unclamped session needs no explanation: {note:?}");
+    }
+
+    #[test]
+    fn swarm_effective_limits_falls_back_to_the_request_without_a_backend_report() {
+        let (tabs, contexts, note) = swarm_effective_limits("6", "2", None);
+
+        assert_eq!((tabs.as_str(), contexts.as_str()), ("6", "2"));
+        assert!(note.is_none());
+    }
+
+    // -----------------------------------------------------------------------
     // swarm_wait_for_jobs tests
     // -----------------------------------------------------------------------
 
@@ -52565,7 +54200,8 @@ linkGroups:
         let base_url = "http://127.0.0.1:1"; // unused since list is empty
         let task_ids: Vec<String> = vec![];
 
-        let result = swarm_wait_for_jobs(&client, base_url, &task_ids, None).await;
+        let result =
+            swarm_wait_for_jobs(&client, base_url, &task_ids, None, std::time::Duration::from_secs(30)).await;
 
         assert!(
             result.is_ok(),
@@ -52620,7 +54256,8 @@ linkGroups:
         let base_url = spawn_swarm_status_done_server("swarm-task-1");
         let task_ids = vec!["swarm-task-1".to_string()];
 
-        let result = swarm_wait_for_jobs(&client, &base_url, &task_ids, None).await;
+        let result =
+            swarm_wait_for_jobs(&client, &base_url, &task_ids, None, std::time::Duration::from_secs(30)).await;
 
         assert!(
             result.is_ok(),
@@ -52634,7 +54271,9 @@ linkGroups:
         let client = crate::http::make_client();
         let base_url = "http://127.0.0.1:1"; // unused
 
-        let result = swarm_wait_for_jobs(&client, base_url, &[], None).await;
+        let result = swarm_wait_for_jobs(
+            &client, base_url, &[], None, std::time::Duration::from_secs(30),
+        ).await;
         assert!(result.is_ok());
     }
 
@@ -52677,7 +54316,8 @@ linkGroups:
         );
         let task_ids = vec!["t-fail-a".to_string(), "t-fail-b".to_string()];
 
-        let result = swarm_wait_for_jobs(&client, &base_url, &task_ids, None).await;
+        let result =
+            swarm_wait_for_jobs(&client, &base_url, &task_ids, None, std::time::Duration::from_secs(30)).await;
 
         assert!(result.is_ok(), "failed jobs must still end the wait cleanly");
     }
@@ -52686,6 +54326,45 @@ linkGroups:
     fn short_task_id_keeps_ids_addressable() {
         assert_eq!(short_task_id("1234567890abcdef"), "12345678");
         assert_eq!(short_task_id("abc"), "abc");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn swarm_wait_settles_from_batch_endpoint_without_per_task_polling() {
+        // Regression: even after the batch endpoint reported every task as
+        // terminal, the loop still issued one status request per unfinished
+        // task.  The server below answers exactly one request (the batch call);
+        // a per-task poll would find no listener and the wait would not settle
+        // within the short budget.
+        let client = crate::http::make_client();
+        let base_url = spawn_swarm_status_server(
+            r#"{"batchId":"b1","tasks":[{"id":"t1","statusCode":200,"isDone":true},{"id":"t2","statusCode":500,"isDone":true}]}"#,
+            1,
+        );
+        let task_ids = vec!["t1".to_string(), "t2".to_string()];
+        let start = std::time::Instant::now();
+
+        let failed = swarm_wait_for_jobs(
+            &client, &base_url, &task_ids, Some("b1"), std::time::Duration::from_secs(3),
+        ).await.expect("wait should settle from the batch response");
+
+        assert_eq!(failed, 1, "the 500 task must be reported as a failure");
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "batch state must settle the wait without per-task status polling"
+        );
+    }
+
+    #[test]
+    fn resolve_swarm_wait_timeout_prefers_flag_and_defaults_to_300() {
+        assert_eq!(
+            resolve_swarm_wait_timeout(&json!({ "waitTimeout": 45 })),
+            std::time::Duration::from_secs(45)
+        );
+        assert_eq!(
+            resolve_swarm_wait_timeout(&json!({})),
+            std::time::Duration::from_secs(300),
+            "the documented default wait is 300s"
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -53119,6 +54798,98 @@ linkGroups:
         assert_eq!("Yes", installed.table_cell());
         assert_eq!("No", missing.table_cell());
         assert_eq!("n/a", unsupported.table_cell());
+    }
+
+    #[test]
+    fn browser4_extension_is_found_with_the_store_relative_path() {
+        // A Web Store / Edge Add-ons install records `path` RELATIVE to the
+        // profile's Extensions directory (`<id>/<version>_0`), not absolute.
+        // Requiring an absolute path skipped every store install, so `discover`
+        // reported EXTENSION=No for an Edge that had it right there and a bare
+        // `attach --extension` fell back to Chrome (issue #669).
+        let id = "a".repeat(32);
+        let temp = test_temp_dir();
+        let root = temp.path().join("User Data");
+        let profile = root.join("Default");
+        let extension_dir = profile.join("Extensions").join(&id).join("0.2.2_0");
+        std::fs::create_dir_all(&extension_dir).unwrap();
+        std::fs::write(
+            extension_dir.join("manifest.json"),
+            r#"{"name":"Browser4 Extension","version":"0.2.2"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            profile.join("Secure Preferences"),
+            format!(r#"{{"extensions":{{"settings":{{"{id}":{{"path":"{id}/0.2.2_0"}}}}}}}}"#),
+        )
+        .unwrap();
+
+        assert_eq!(Some(id), detect_unpacked_extension_id(&[root]));
+    }
+
+    #[test]
+    fn installed_channel_order_prefers_an_installed_and_running_family() {
+        // Nothing installed: nothing to try.
+        assert!(installed_channel_order(false, false, true, true).is_empty());
+        // Only Edge has it — the case from the issue, where Chrome-first was wrong.
+        assert_eq!(vec!["msedge"], installed_channel_order(false, true, true, true));
+        assert_eq!(vec!["chrome"], installed_channel_order(true, false, true, true));
+        // Both installed: the browser the user is running now wins, and Chrome
+        // keeps its historic precedence when that does not decide.
+        assert_eq!(vec!["msedge", "chrome"], installed_channel_order(true, true, false, true));
+        assert_eq!(vec!["chrome", "msedge"], installed_channel_order(true, true, true, false));
+        assert_eq!(vec!["chrome", "msedge"], installed_channel_order(true, true, true, true));
+    }
+
+    #[test]
+    fn extension_timeout_diagnosis_names_the_browser_that_has_the_extension() {
+        // The page was opened in Chrome, which has no extension, while Edge does:
+        // the fix is the explicit command, not a reinstall.
+        let wrong_browser = extension_timeout_diagnosis(Some("chrome"), &["msedge"]);
+        assert!(wrong_browser.contains("Microsoft Edge"), "{wrong_browser}");
+        assert!(
+            wrong_browser.contains("not found in Google Chrome"),
+            "{wrong_browser}"
+        );
+        assert!(
+            !wrong_browser.contains("Install it"),
+            "must not imply the extension is missing everywhere: {wrong_browser}"
+        );
+        // ... and the retry names the browser that has it, instead of repeating
+        // the command that can only time out again.
+        assert_eq!(
+            Some("msedge"),
+            extension_retry_channel(Some("chrome"), &["msedge"])
+        );
+
+        // Nothing installed anywhere: installing IS the answer, and there is
+        // nothing useful to retry.
+        let absent = extension_timeout_diagnosis(Some("msedge"), &[]);
+        assert!(absent.contains("No browser profile"), "{absent}");
+        assert!(absent.contains("Install it"), "{absent}");
+        assert_eq!(None, extension_retry_channel(Some("msedge"), &[]));
+
+        // The extension is in the browser the page was opened in: an idle MV3
+        // worker is the likely cause, not a missing relay.
+        let idle = extension_timeout_diagnosis(Some("msedge"), &["msedge"]);
+        assert!(idle.contains("MV3 service worker"), "{idle}");
+        assert!(idle.contains("Microsoft Edge"), "{idle}");
+        assert_eq!(
+            Some("msedge"),
+            extension_retry_channel(Some("msedge"), &["msedge"])
+        );
+
+        // A beta/dev channel is never declared extension-free from the stable
+        // scan, so it keeps its own retry target.
+        assert_eq!(
+            Some("chrome-beta"),
+            extension_retry_channel(Some("chrome-beta"), &["msedge"])
+        );
+
+        // No browser could be picked at all.
+        let none = extension_timeout_diagnosis(None, &[]);
+        assert!(none.contains("Install it"), "{none}");
+        assert_eq!(None, extension_retry_channel(None, &[]));
     }
 
     #[test]
@@ -54343,6 +56114,22 @@ linkGroups:
     // -----------------------------------------------------------------------
     // CLI self-upgrade (upgrade_cli_binary) tests
     // -----------------------------------------------------------------------
+
+    #[test]
+    fn failed_cli_upgrade_makes_the_upgrade_command_fail() {
+        // The runtime step may already have run; a self-upgrade failure must
+        // still surface as an error, otherwise `upgrade` exits 0 while `status`
+        // keeps reporting the old CLI version.
+        let err = finish_upgrade(Err("the install script failed".to_string())).unwrap_err();
+        assert!(err.contains("NOT upgraded"), "got: {err}");
+        assert!(err.contains("the install script failed"), "got: {err}");
+        assert!(err.contains("browser4-cli upgrade"), "got: {err}");
+    }
+
+    #[test]
+    fn successful_or_skipped_cli_upgrade_keeps_the_command_successful() {
+        assert!(finish_upgrade(Ok(())).is_ok());
+    }
 
     #[test]
     fn npm_command_names_prefer_cmd_shim_on_windows() {

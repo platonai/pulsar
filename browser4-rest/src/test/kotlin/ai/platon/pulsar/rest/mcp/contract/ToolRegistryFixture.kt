@@ -6,7 +6,6 @@ import ai.platon.pulsar.agent.tool.HTMLSnapshotToolExecutor
 import ai.platon.pulsar.agent.tool.PageScrapeToolExecutor
 import ai.platon.pulsar.agent.tool.SkillMCPToolExecutor
 import ai.platon.pulsar.agent.tool.WebDbToolExecutor
-import ai.platon.pulsar.agentic.memory.MemoryToolExecutor
 import ai.platon.pulsar.agentic.model.ToolSpec
 import ai.platon.pulsar.agentic.tools.BatchToolExecutor
 import ai.platon.pulsar.agentic.tools.advanced.format.FormatSnapshot
@@ -19,6 +18,7 @@ import ai.platon.pulsar.agentic.tools.specs.ToolSpecGenerator
 import ai.platon.pulsar.boot.skill.SkillService
 import ai.platon.pulsar.rest.api.service.crawl.CrawlService
 import ai.platon.pulsar.rest.api.service.scrape.FormatStepRunnerFactory
+import ai.platon.pulsar.memory.MemoryToolExecutor
 import ai.platon.pulsar.rest.api.service.scrape.PageScrapeService
 import ai.platon.pulsar.rest.session.PulsarSessionManager
 import org.mockito.kotlin.mock

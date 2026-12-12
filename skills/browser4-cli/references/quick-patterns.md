@@ -27,7 +27,7 @@ Use these patterns for common interactive workflows: session management, form fi
 
 ## How It Works
 
-The patterns share one loop: open → snapshot (get refs) → interact → re-snapshot/verify → extract. Refs are single-use (see [SKILL.md §5](../SKILL.md#5-critical-warnings)), so the loop always re-snapshots after interactions before reusing refs.
+The patterns share one loop: open → snapshot (get refs) → interact → re-snapshot/verify → extract. Refs are single-use (see [SKILL.md §2](../SKILL.md#2-key-concepts)), so the loop always re-snapshots after interactions before reusing refs.
 
 ## Patterns
 
@@ -292,6 +292,6 @@ browser4-cli get attr <post-link-ref> href
 | Symptom | Cause | Fix |
 |---------|-------|-----|
 | `click` errors with "dialog is pending" | the click triggered a native dialog and returned early by design — it did not hang | handle the dialog with `dialog accept` / `dialog dismiss` in a separate invocation (the parked click then completes), or use `click --auto-dismiss-dialogs <ref>`
-| Refs fail after an interaction | Refs are single-use | Re-snapshot before reusing refs — see [SKILL.md §5](../SKILL.md#5-critical-warnings) |
+| Refs fail after an interaction | Refs are single-use | Re-snapshot before reusing refs — see [SKILL.md §2](../SKILL.md#2-key-concepts) |
 | `agent status` never completes | Task failed (417/4xx/5xx) or LLM key missing | Inspect `message`; configure the LLM key |
 | SQL errors on inline `--sql` | Shell escaping on Windows | Use `--sql @file.sql` — see [shell-quoting.md](shell-quoting.md) |

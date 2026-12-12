@@ -16,14 +16,14 @@
     <parent>
         <groupId>ai.platon.pulsar</groupId>
         <artifactId>browser4-pdk</artifactId>
-        <version>4.17.5-SNAPSHOT</version>
+        <version>4.17.7-SNAPSHOT</version>
         <relativePath>../../browser4-pdk/pom.xml</relativePath>
     </parent>
 
     <artifactId>browser4-browser-brave</artifactId>
 
     <!-- Locked plugin version; does not follow repo version bumps. -->
-    <version>4.17.5-SNAPSHOT</version>
+    <version>4.17.6-SNAPSHOT</version>
 
     <name>Browser4 Browser Brave</name>
     <description>

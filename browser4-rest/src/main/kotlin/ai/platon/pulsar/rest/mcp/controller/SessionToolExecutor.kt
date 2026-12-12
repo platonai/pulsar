@@ -144,6 +144,12 @@ object SessionToolSpecs {
                 ToolSpec.Arg("cdpPort", "Int", description = "CDP port of a local browser to attach to"),
                 ToolSpec.Arg("extension", "Boolean", description = "Attach through the browser extension relay instead of CDP"),
                 ToolSpec.Arg("channel", "String", description = "Expected browser channel/product, e.g. chrome (checked against the endpoint)"),
+                ToolSpec.Arg(
+                    "cdpFormat", "String",
+                    description = "How a ws(s):// cdpEndpoint is classified: auto (path heuristic), browser " +
+                        "(drive it as a browser-level socket, path and query preserved) or page (reduce it to " +
+                        "host:port and discover over /json)"
+                ),
                 ToolSpec.Arg("sessionId", "String", description = "Name for the attached session"),
             ),
             returnType = "String",

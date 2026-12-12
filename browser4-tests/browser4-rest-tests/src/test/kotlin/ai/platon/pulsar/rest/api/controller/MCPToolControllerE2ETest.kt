@@ -871,6 +871,15 @@ class MCPToolControllerE2ETest : RestAPITestBase() {
                 mapOf("sessionId" to sessionId, "action" to "close", "tabId" to otherTabGuid)
             )
         )
+        // A close that reports success must actually remove the tab: moli's HTTP
+        // `/json/close` endpoint answers 405, so without the CDP `Target.closeTarget`
+        // fallback the tab survived every attempt while the tool call still "succeeded".
+        val afterClose = callTool("browser_tabs", mapOf("sessionId" to sessionId, "action" to "list"))
+        assertNotError(afterClose)
+        assertFalse(
+            textContent(afterClose).contains(otherTabGuid),
+            "The closed tab must be gone from the tab list: ${textContent(afterClose)}"
+        )
     }
 
     @Test

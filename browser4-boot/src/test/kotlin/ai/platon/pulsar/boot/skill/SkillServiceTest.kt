@@ -270,6 +270,38 @@ class SkillServiceTest {
     }
 
     @Test
+    @DisplayName("getDraft returns the draft's SKILL.md for review")
+    fun testGetDraftReturnsSkillMd() {
+        val draftsDir = Files.createTempDirectory("browser4-test-drafts-")
+        createDraft(draftsDir, "review-me", "task-review")
+        val service = SkillService(
+            mockAppContext(), createTempSkillsDir(), draftsDir = draftsDir,
+        )
+
+        val draft = service.getDraft("review-me")
+        assertNotNull(draft)
+        assertEquals("review-me", draft!!.id)
+        assertEquals("review-me", draft.skillId)
+        assertEquals("task-review", draft.sourceTaskId)
+        assertTrue(draft.skillMd.contains("# review-me"), "skillMd=${draft.skillMd}")
+        assertFalse(draft.registered)
+    }
+
+    @Test
+    @DisplayName("getDraft returns null for a missing or path-escaping draft id")
+    fun testGetDraftReturnsNullForMissingOrEscapingId() {
+        val draftsDir = Files.createTempDirectory("browser4-test-drafts-")
+        createDraft(draftsDir, "present", "task-present")
+        val service = SkillService(
+            mockAppContext(), createTempSkillsDir(), draftsDir = draftsDir,
+        )
+
+        assertNull(service.getDraft("absent"))
+        assertNull(service.getDraft("../etc-passwd"))
+        assertNull(service.getDraft("present/../../etc"))
+    }
+
+    @Test
     @DisplayName("promoteDraft installs a draft and flags it registered")
     fun testPromoteDraftInstallsDraft() {
         runBlocking {

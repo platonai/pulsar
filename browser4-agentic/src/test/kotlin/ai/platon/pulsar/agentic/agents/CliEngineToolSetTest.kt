@@ -44,6 +44,9 @@ class CliEngineToolSetTest {
         ToolSpec(domain = "system", method = "help"),
         ToolSpec(domain = "system", method = "skillDoc"),
         ToolSpec(domain = "system", method = "taskComplete"),
+        // `system.askUser` blocks for an operator answer; the model must be able to call it
+        // without a discovery round, in both modes.
+        ToolSpec(domain = "system", method = "askUser"),
     )
 
     private fun names(codingMode: Boolean): Set<String> =
@@ -70,6 +73,7 @@ class CliEngineToolSetTest {
         // The completion contract survives every mode.
         assertTrue("system_taskComplete" in names, "initial set: $names")
         assertTrue("system_skillDoc" in names, "initial set: $names")
+        assertTrue("system_askUser" in names, "asking the operator must be declarable at once: $names")
     }
 
     @Test
@@ -79,6 +83,7 @@ class CliEngineToolSetTest {
 
         assertTrue("b4_run" in names, "initial set: $names")
         assertTrue("b4_selectChannel" in names, "initial set: $names")
+        assertTrue("system_askUser" in names, "a browsing run can need an operator answer too: $names")
         // The browsing prompt tells the model to read an `.xlsx` task input with
         // `coding.shell` + python/openpyxl. A tool the prompt names by contract must be
         // in the first request: on 2026-10-28 it was called while undeclared, which only

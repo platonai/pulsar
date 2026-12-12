@@ -1,7 +1,9 @@
 package ai.platon.pulsar.rest.api.service.crawl
 
+import ai.platon.browser4.common.B4Constants.BROWSER_CHANNEL
 import ai.platon.pulsar.common.ResourceStatus
 import ai.platon.pulsar.common.config.MutableConfig
+import ai.platon.pulsar.common.config.VolatileConfig
 import ai.platon.pulsar.persist.ProtocolStatus
 import ai.platon.pulsar.persist.RetryScope
 import ai.platon.pulsar.persist.WebPage
@@ -381,6 +383,19 @@ class CrawlSupportTest {
         val options = LoadOptions.parse("-outLink \"a\" -outLinkPattern \".+\" -refresh")
 
         assertEquals("-parse -outLink \"a\" -refresh", buildLinkArgs(options, expandable = true))
+    }
+
+    @Test
+    @DisplayName("a link load on a named channel carries the channel to the shared fetch loop")
+    fun testChannelIsForwardedToDiscoveredPages() {
+        // Discovered pages are fetched by the shared task loop, whose fetch session
+        // has no channel; without the marker a moli crawl would silently fetch its
+        // out-pages with Chrome.
+        val conf = VolatileConfig()
+        conf.set(BROWSER_CHANNEL, "moli")
+        val options = LoadOptions.parse("-refresh", conf)
+
+        assertEquals("-parse -channel \"moli\" -refresh", buildLinkArgs(options, expandable = false))
     }
 
     // ------------------------------------------------------------------

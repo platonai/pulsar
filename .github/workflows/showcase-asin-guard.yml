@@ -1,0 +1,26 @@
+name: showcase-asin-guard
+
+# Keeps the showcase cases from regressing to a hardcoded, single ASIN.
+# Amazon ASINs are not stable identities (delisted / re-versioned / repointed),
+# see issue #671 — a dead ASIN used to break the whole showcase run.
+
+on:
+  pull_request:
+    paths:
+      - 'browser4-rest/src/main/resources/static/showcase-cases.json'
+      - 'browser4-rest/src/main/resources/static/showcase-cases.md'
+      - 'scripts/showcase_asin_guard.py'
+      - '.github/workflows/showcase-asin-guard.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'browser4-rest/src/main/resources/static/showcase-cases.json'
+      - 'browser4-rest/src/main/resources/static/showcase-cases.md'
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check showcase ASINs
+        run: python3 scripts/showcase_asin_guard.py

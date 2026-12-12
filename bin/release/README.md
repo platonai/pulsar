@@ -45,6 +45,20 @@ node bin/version.mjs cli auto --dry-run  # Preview CLI bump
 node bin/version.mjs check             # Full version consistency check
 ```
 
+**Locked plugin versions.** A plugin under `browser4-plugins/` that declares its
+own `<version>` owns that version: it only moves when the plugin code changes.
+`sync`, `bump`, `auto` and `release` snapshot those versions (and every pin that
+points at such a plugin — root `dependencyManagement`, the PDK BOM, test pins)
+and restore them after the global rewrite; `check` accepts a plugin version that
+differs from `VERSION`, but requires a pin on a plugin to match the plugin's own
+version.
+
+`release` only keeps versions that are already **final**: a plugin still on
+`X.Y.Z-SNAPSHOT` is finalized with everything else (`X.Y.Z`). Restoring the
+snapshot would leave `X.Y.Z-SNAPSHOT` plugin jars in an `X.Y.Z` reactor, which
+the Maven release build no longer resolves; `release` now also fails loudly when
+any reactor pom still carries `-SNAPSHOT` after the rewrite.
+
 ### `bump-version.ps1` → `version.mjs bump`
 
 **Deprecated.** Use `node bin/version.mjs bump <part>` instead.
@@ -64,6 +78,11 @@ Bumps the project version by the specified part (major, minor, or patch).
   drift, so it cannot reach a tag unnoticed.
 - `node bin/version.mjs sync` repairs the same property in place (before Maven
   runs — a stale pin makes the whole reactor unresolvable).
+- Materializes the next release's winget manifest
+  (`cli/browser4-launcher/installer/winget/Browser4/<version>/`) from the
+  previous version through `bin/release/new-winget-manifest.ps1`, so the tag
+  gate never depends on a hand-written copy. An rc bump skips it — prereleases
+  ship no installer.
 
 ```
 node bin/version.mjs bump patch         # patch bump
@@ -118,11 +137,13 @@ checks and previews the tag and release notes; it never creates or pushes anythi
   Both failures land about 30 minutes into the run, after the tag is pushed and
   `browser4-cli` is already on npm — v4.17.1, v4.17.2, v4.17.3 and v4.17.4 each
   needed a second run because of it. `trigger-release.ps1` therefore checks the
-  winget manifest before tagging: dry-run warns, `-Apply` aborts. Copy the
-  previous version's directory, update `PackageVersion` in all four files and
-  `InstallerUrl` in `Browser4.installer.yaml`, and leave `InstallerSha256` at
-  zeros (the workflow stamps the real hash). Prereleases (`-rc.N`) skip the
-  installer job and are not gated.
+  winget manifest before tagging: dry-run warns, `-Apply` aborts. The manifest
+  is no longer hand-written: `node bin/version.mjs bump` (and
+  `monitor-release.ps1`'s post-release bump) derives it from the previous
+  version via `bin/release/new-winget-manifest.ps1` — the four files are copied,
+  `PackageVersion` is rewritten in all of them, `InstallerUrl` is rebuilt, and
+  `InstallerSha256` is reset to zeros (the workflow stamps the real hash).
+  Prereleases (`-rc.N`) skip the installer job and are not gated.
 - Creates and pushes a `v{version}` tag (e.g. `v4.13.0`), which triggers
   the release workflow via the `on.push.tags` trigger.
 - Shows changes since the previous release tag for release notes.
@@ -182,9 +203,14 @@ actually trigger and monitor.
 - Reports the final conclusion (success/failure) and exits with the same code.
 - On **success**, automatically bumps the version to the next patch
   (`X.Y.Z-SNAPSHOT` → `X.Y.(Z+1)-SNAPSHOT`) across `VERSION`, all `pom.xml`,
-  `cli/package.json`, `cli/browser4-cli/Cargo.toml` and `Cargo.lock`, then commits
-  and pushes it as `Auto-bump version to X.Y.(Z+1)-SNAPSHOT` — so the next
-  release starts from the next patch. It then fast-forwards `main` to the new
+  `cli/package.json`, `cli/browser4-cli/Cargo.toml` and `Cargo.lock`, and also
+  materializes the next release's winget manifest (same generator the `bump`
+  command uses), then commits and pushes it as
+  `Auto-bump version to X.Y.(Z+1)-SNAPSHOT` — so the next release starts from
+  the next patch. Plugins under `browser4-plugins/` keep their own
+  `pom.xml` `<version>` (only the `<parent>` reference follows the repo), and
+  pins pointing at such a plugin keep the plugin version: a plugin version only
+  moves when the plugin code changes. It then fast-forwards `main` to the new
   tip and pushes it, so main carries the release **and** the bump commit instead
   of drifting behind. Pass `-SkipVersionBump` to disable the bump (main is still
   left at the release commit by `trigger-release.ps1`).
@@ -291,11 +317,11 @@ Invoke-Pester .\bin\release\tests\monitor-release.tests.ps1
 1. Ensure all tests pass and your changes are merged into `main`.
 2. Run `check-publish-status.ps1` to verify the current version is published.
 3. Run `node bin/version.mjs bump <major|minor|patch>` to bump the version and commit.
-   Then add the winget manifest for the new version:
-   `cli/browser4-launcher/installer/winget/Browser4/<version>/` — copy the
-   previous version's four files, update `PackageVersion` in all of them and
-   `InstallerUrl` in `Browser4.installer.yaml`. `trigger-release.ps1` refuses to
-   tag without it (see the winget gate above).
+   The bump also materializes the winget manifest for the new version
+   (`cli/browser4-launcher/installer/winget/Browser4/<version>/`, derived from the
+   previous release by `bin/release/new-winget-manifest.ps1`), so no hand-written
+   copy is needed. `trigger-release.ps1` still refuses to tag when it is missing
+   (see the winget gate above).
 4. On `main` (or the matching `X.Y.x` maintenance branch for patch releases),
    run `.\bin\release\trigger-release.ps1 -Apply` to push the tag and start the CI release build.
    **The script syncs `main` for you**: when HEAD is ahead of `origin/main` it

@@ -1,5 +1,7 @@
 package ai.platon.pulsar.agentic.tools.advanced.agent.skillsummary
 
+import ai.platon.pulsar.agentic.inference.RuntimeConfigRegistry
+import ai.platon.pulsar.agentic.inference.RuntimeConfigRegistry.SkillKeys
 import ai.platon.pulsar.agentic.tools.advanced.agent.AgentTaskEvent
 import ai.platon.pulsar.agentic.tools.advanced.agent.AgentTaskStatus
 import org.junit.jupiter.api.AfterEach
@@ -29,6 +31,7 @@ class SkillSummaryConfigTest {
     @AfterEach
     fun cleanup() {
         keys.forEach { System.clearProperty(it) }
+        RuntimeConfigRegistry.supportedKeys().forEach { RuntimeConfigRegistry.clearOverride(it) }
     }
 
     @Test
@@ -93,6 +96,25 @@ class SkillSummaryConfigTest {
         assertEquals(1, cfg.minRounds, "invalid int falls back to default")
         assertFalse(cfg.enabled, "invalid bool falls back to default false")
         assertEquals(0, cfg.minToolCalls, "negative coerced to 0")
+    }
+
+    @Test
+    @DisplayName("runtime overrides win over system properties and clearing restores the property")
+    fun runtimeOverrideWinsOverSystemProperty() {
+        System.setProperty(SkillKeys.ENABLED, "false")
+        System.setProperty(SkillKeys.MIN_TOOL_CALLS, "5")
+        RuntimeConfigRegistry.setOverride(SkillKeys.ENABLED, "true")
+        RuntimeConfigRegistry.setOverride(SkillKeys.MIN_TOOL_CALLS, "9")
+
+        val overridden = SkillSummaryConfig.load()
+        assertTrue(overridden.enabled, "the runtime override must win over -D")
+        assertEquals(9, overridden.minToolCalls)
+
+        RuntimeConfigRegistry.clearOverride(SkillKeys.ENABLED)
+        RuntimeConfigRegistry.clearOverride(SkillKeys.MIN_TOOL_CALLS)
+        val fallback = SkillSummaryConfig.load()
+        assertFalse(fallback.enabled, "clearing the override falls back to the system property")
+        assertEquals(5, fallback.minToolCalls)
     }
 
     @Test

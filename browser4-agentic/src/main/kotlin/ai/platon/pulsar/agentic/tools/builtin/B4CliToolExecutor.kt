@@ -1664,10 +1664,17 @@ internal fun channelSelectionFailureAnnotation(failureText: String): String {
             text.contains("is busy") || text.contains("session slot") ->
             "RESOURCE_BUSY" to "release the slot with `close`, or bind a named session (`-s <name>`) " +
                 "and select that"
-        text.contains("extension") && (text.contains("not detected") || text.contains("not installed") ||
-            text.contains("install")) ->
-            "AUTH_INSUFFICIENT" to "the extension relay is missing in that browser; install the " +
-                "Browser4 Extension there or choose a channel that already holds the login"
+        // Only an explicit "missing there" is a confirmed-absent relay. A bare
+        // word like "installed" must NOT count: an attach timeout used to say
+        // "must be installed and enabled in <browser>" and was therefore
+        // reported as AUTH_INSUFFICIENT even when the extension was installed
+        // and merely did not answer (issue #669).
+        text.contains("extension") && (text.contains("not detected") ||
+            text.contains("not installed") || text.contains("not found") ||
+            text.contains("no browser profile")) ->
+            "AUTH_INSUFFICIENT" to "the extension relay is missing in that browser; the error " +
+                "names any browser that does have it (`attach --extension <channel>`), otherwise " +
+                "install the Browser4 Extension there or choose a channel that already holds the login"
         text.contains("unsupported") || text.contains("unknown channel") ||
             text.contains("not a supported") || text.contains("no such browser") ->
             "CHANNEL_NOT_FOUND" to "run `discover` again and choose from what the new listing shows"

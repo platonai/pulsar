@@ -518,7 +518,7 @@ try {
     Assert-Match -Label 'WINGET missing directory: names the version' `
         -Haystack ($wingetMissing.Issues -join ' ') -Pattern ([regex]::Escape('No winget manifest for 9.9.2'))
     Assert-Match -Label 'WINGET missing directory: says how to fix it' `
-        -Haystack ($wingetMissing.Issues -join ' ') -Pattern ([regex]::Escape("Copy the previous version's directory"))
+        -Haystack ($wingetMissing.Issues -join ' ') -Pattern ([regex]::Escape('new-winget-manifest.ps1'))
 
     # Half-copied directory: one of the four files never made it.
     New-WingetManifestFixture -Version '9.9.3' -SkipFile 'Browser4.locale.zh-CN.yaml'
@@ -576,6 +576,53 @@ try {
         -Haystack $scriptText -Pattern '(?s)\$wingetCheck = Test-ReleaseWingetManifest.*git tag -a'
     Assert-Match -Label 'WINGET README: documents the manifest prerequisite' `
         -Haystack $readmeText -Pattern 'winget manifest'
+
+    # ── The generator that makes the manual copy unnecessary ──────────────
+    # Both bump paths call it (bin/version.mjs bump and monitor-release's
+    # Invoke-PostReleaseVersionBump), so a release no longer depends on someone
+    # remembering to copy the previous directory.
+    $generatorScript = (Resolve-Path (Join-Path $ScriptDir '..' 'new-winget-manifest.ps1')).Path
+    Assert-Returns -Label 'WINGET generator: belongs to the release tooling' `
+        -Actual (Test-Path -LiteralPath $generatorScript) -Expected $true
+
+    $generatorOutput = & $generatorScript -Version '9.9.9' -RepoRoot $script:WingetTempRoot *>&1
+    $generatorExit = $LASTEXITCODE
+    Assert-Returns -Label 'WINGET generator: derives a forward version' -Actual $generatorExit -Expected 0
+
+    $generated = Test-ReleaseWingetManifest -RepoRoot $script:WingetTempRoot -Version '9.9.9'
+    Assert-Returns -Label 'WINGET generator: the result passes the release gate' `
+        -Actual $generated.Ok -Expected $true -Description ($generated.Issues -join '; ')
+
+    $generatedInstaller = Get-Content -LiteralPath (Join-Path $script:WingetTempRoot 'cli/browser4-launcher/installer/winget/Browser4/9.9.9/Browser4.installer.yaml') -Raw
+    Assert-Match -Label 'WINGET generator: InstallerUrl names the new version' `
+        -Haystack $generatedInstaller -Pattern ([regex]::Escape('releases/download/v9.9.9/Browser4-Setup-9.9.9-x64.exe'))
+    Assert-Match -Label 'WINGET generator: InstallerSha256 is left at zeros for release.yml to stamp' `
+        -Haystack $generatedInstaller -Pattern '(?m)^\s*InstallerSha256:\s*0{64}\s*$'
+    Assert-Match -Label 'WINGET generator: sources the previous stable version' `
+        -Haystack ($generatorOutput -join "`n") -Pattern 'from v9\.9\.5'
+
+    $secondRun = & $generatorScript -Version '9.9.9' -RepoRoot $script:WingetTempRoot *>&1
+    Assert-Returns -Label 'WINGET generator: is idempotent' -Actual $LASTEXITCODE -Expected 0
+    Assert-Match -Label 'WINGET generator: reports the existing manifest instead of rewriting' `
+        -Haystack ($secondRun -join "`n") -Pattern 'already has a manifest'
+
+    $rcRun = & $generatorScript -Version '9.9.10-rc.1' -RepoRoot $script:WingetTempRoot *>&1
+    Assert-Returns -Label 'WINGET generator: prereleases need no manifest' -Actual $LASTEXITCODE -Expected 0
+    Assert-Returns -Label 'WINGET generator: creates no directory for a prerelease' `
+        -Actual (Test-Path -LiteralPath (Join-Path $script:WingetTempRoot 'cli/browser4-launcher/installer/winget/Browser4/9.9.10-rc.1')) `
+        -Expected $false
+
+    $emptyRoot = Join-Path ([System.IO.Path]::GetTempPath()) `
+        "b4-winget-empty-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+    New-Item -ItemType Directory -Path $emptyRoot -Force | Out-Null
+    try {
+        $noSourceRun = & $generatorScript -Version '9.9.11' -RepoRoot $emptyRoot *>&1
+        Assert-Returns -Label 'WINGET generator: refuses without a previous manifest' -Actual $LASTEXITCODE -Expected 1
+        Assert-Match -Label 'WINGET generator: explains the missing source' `
+            -Haystack ($noSourceRun -join "`n") -Pattern 'No previous winget manifest'
+    } finally {
+        Remove-Item -Path $emptyRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
 finally {
     Remove-Item -Path $script:WingetTempRoot -Recurse -Force -ErrorAction SilentlyContinue

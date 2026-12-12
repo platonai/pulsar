@@ -1540,6 +1540,50 @@ class MCPToolControllerTest {
         Unit
     }
 
+    // =========================================================================
+    // Session-independent shell session control (`coding_shell*` without a sessionId)
+    // =========================================================================
+
+    @Test
+    @DisplayName("coding_shellList is dispatched standalone and reports the session table")
+    fun codingShellListIsDispatchedStandalone() = runBlocking {
+        val result = controller.callTool(
+            MCPToolCallRequest(tool = "coding_shellList", arguments = emptyMap()),
+            response,
+        )
+
+        assertEquals(HttpStatus.OK, result.statusCode)
+        assertEquals(false, result.body!!.isError, "listing sessions cannot fail")
+        assertTrue(
+            result.body!!.content[0].text.contains("shell session", ignoreCase = true),
+            "expected the session table, got: ${result.body!!.content[0].text}",
+        )
+        Unit
+    }
+
+    @Test
+    @DisplayName("coding_shellKill for an unknown session is an error envelope, not a success")
+    fun codingShellKillUnknownSessionIsAnErrorEnvelope() = runBlocking {
+        val result = controller.callTool(
+            MCPToolCallRequest(
+                tool = "coding_shellKill",
+                arguments = mapOf("sessionId" to "devshell-does-not-exist"),
+            ),
+            response,
+        )
+
+        // HTTP 200 with an error envelope: the request was well formed, the session was not.
+        assertEquals(HttpStatus.OK, result.statusCode)
+        val body = result.body!!
+        assertTrue(body.isError, "an unknown session must not read as success")
+        assertEquals("SESSION_NOT_FOUND", body.errorCode)
+        assertTrue(
+            body.content[0].text.contains("Session not found", ignoreCase = true),
+            "expected the session to be named, got: ${body.content[0].text}",
+        )
+        Unit
+    }
+
     private fun toolCallResult(value: Any? = null, evaluate: TcEvaluate? = null): ToolCallResult {
         val resolvedEvaluate = evaluate ?: TcEvaluate(value = value)
         return ToolCallResult(

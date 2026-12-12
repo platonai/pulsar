@@ -100,30 +100,18 @@ const boot = () => {
       'llm.resetall': '全部还原',
       'examples.hint': '试试这些：',
       'examples.aria': '示例任务',
-      'examples.web': '🌐 网页总结',
-      'examples.list': '📰 列表抓取',
-      'examples.search': '🔍 搜索查询',
-      'examples.form': '✍️ 填写表单',
-      'examples.structured': '📊 结构化提取',
-      'examples.file': '💾 写本地文件',
-      'examples.compare': '⚖️ 对比两个页面',
-      'examples.screenshot': '📸 截图 + 总结',
-      'examples.multisource': '🦆 多源搜索',
-      'examples.csv': '🧮 抓成 CSV',
-      'examples.download_html': '📥 下载页面源码',
-      'examples.star_compare': '🤖 Star 对比',
-      'examples.submit_form': '📮 提交测试表单',
-      'examples.long_screenshot': '🖼️ 长图截首页',
-      'examples.interaction': '🧩 交互细节',
-      'examples.env_snapshot': '🧾 环境快照',
-      'examples.hn_digest': '📰 HN 每日精选',
-      'examples.shop': '🛒 SauceDemo 购物流程',
-      'examples.dialogs': '💬 对话框处理',
-      'examples.i18n': '🌍 百度百科多词条对比',
-      'examples.element_shot': '🎯 元素截图',
-      'examples.releases': '📋 Gitee Releases 汇总',
-      'examples.mdn': '📚 MDN 文档阅读',
-      'examples.github_star': '⭐ GitHub 点赞 Browser4',
+      'examples.price_filter': '📗 按价格筛选商品',
+      'examples.price_breakdown': '🏷️ 品类与价格分布',
+      'examples.table_merge': '🏗️ 复杂表格展开',
+      'examples.login_session': '🔐 登录并保持会话',
+      'examples.slider_drag': '🛝 拖动滑块',
+      'examples.nested_windows': '🖼️ 多层内嵌窗口',
+      'examples.request_log': '🛡️ 页面请求记录',
+      'examples.page_makeover': '⚡ 批量改造页面',
+      'examples.main_content': '📐 自动找正文区域',
+      'examples.load_speed': '📊 加载速度对比',
+      'examples.highlight_shot': '🔍 高亮后截图',
+      'examples.image_download': '📤 图片批量下载',
       'followup.title': '运行中发的这句话有两种送达方式：不勾选＝立刻交给 agent，用来纠正正在进行的这一步；勾选＝先排队，等这一步做完再当作下一步指令',
       'followup.label': '这句立刻生效（纠正当前步骤）',
       'dock.expand.title': '展开输入框',
@@ -144,6 +132,10 @@ const boot = () => {
       'settings.theme.auto': '跟随系统',
       'settings.theme.light': '浅色',
       'settings.theme.dark': '深色',
+      'settings.system_config': '🛠 系统配置',
+      'settings.system_config_hint': '运行时配置覆盖与系统信息',
+      'settings.skills': '🧩 技能管理',
+      'settings.skills_hint': '已注册技能与自动生成的草稿',
       'confirm.title': '确认',
       'confirm.cancel': '取消',
       'confirm.ok': '确认',
@@ -206,6 +198,13 @@ const boot = () => {
       'step.auth.action': '一次受保护的操作',
       'step.auth.requested': '需要你批准',
       'step.auth.denied_prefix': '被拒绝：',
+      'step.question.title': '需要你回答',
+      'step.question.placeholder': '输入回答…',
+      'step.question.placeholder_choice': '选择上面的选项',
+      'step.question.send': '回答',
+      'step.question.answered': '已回答：{answer}',
+      'step.question.expired': '未回答：{reason}',
+      'step.question.not_delivered': '未送达：{reason}',
       'section.findings': '发现',
       'section.fields': '字段',
       'section.files': '文件',
@@ -422,6 +421,8 @@ const boot = () => {
       'sidebar.empty_detail': '还没有会话。提交一个任务，它就会出现在这里；指定了 --workspace 的会话会归到对应的工作区。',
       'sidebar.ws.temporary_hint': '没有指定工作区（agent run --workspace）的会话：每次任务写在自己的临时目录里',
       'sidebar.ws.title': '工作区 {path}',
+      'sidebar.sessions.more': '还有 {count} 个会话',
+      'sidebar.sessions.less': '收起',
       'sidebar.unavailable': '会话列表暂时读不到：{reason}',
       'time.just_now': '刚刚',
       'time.minutes_ago': '{count} 分钟前',
@@ -549,30 +550,18 @@ const boot = () => {
       'llm.resetall': 'Reset all',
       'examples.hint': 'Try these:',
       'examples.aria': 'Example tasks',
-      'examples.web': '🌐 Web summary',
-      'examples.list': '📰 List scrape',
-      'examples.search': '🔍 Search query',
-      'examples.form': '✍️ Fill form',
-      'examples.structured': '📊 Structured extract',
-      'examples.file': '💾 Write local file',
-      'examples.compare': '⚖️ Compare pages',
-      'examples.screenshot': '📸 Screenshot + summary',
-      'examples.multisource': '🦆 Multi-source search',
-      'examples.csv': '🧮 Export as CSV',
-      'examples.download_html': '📥 Download source',
-      'examples.star_compare': '🤖 Star compare',
-      'examples.submit_form': '📮 Submit test form',
-      'examples.long_screenshot': '🖼️ Long homepage screenshot',
-      'examples.interaction': '🧩 Interaction detail',
-      'examples.env_snapshot': '🧾 Environment snapshot',
-      'examples.hn_digest': '📰 HN daily digest',
-      'examples.shop': '🛒 SauceDemo checkout flow',
-      'examples.dialogs': '💬 Dialog handling',
-      'examples.i18n': '🌍 Baidu Baike cross-entry comparison',
-      'examples.element_shot': '🎯 Element screenshot',
-      'examples.releases': '📋 Gitee releases summary',
-      'examples.mdn': '📚 MDN doc deep read',
-      'examples.github_star': '⭐ Star Browser4 on GitHub',
+      'examples.price_filter': '📗 Filter products by price',
+      'examples.price_breakdown': '🏷️ Category & price breakdown',
+      'examples.table_merge': '🏗️ Expand merged table cells',
+      'examples.login_session': '🔐 Log in and stay logged in',
+      'examples.slider_drag': '🛝 Drag a slider',
+      'examples.nested_windows': '🖼️ Nested windows',
+      'examples.request_log': '🛡️ Page request log',
+      'examples.page_makeover': '⚡ Bulk page makeover',
+      'examples.main_content': '📐 Locate the main content',
+      'examples.load_speed': '📊 Load speed comparison',
+      'examples.highlight_shot': '🔍 Highlight then screenshot',
+      'examples.image_download': '📤 Batch image download',
       'followup.title': 'Two ways to deliver this sentence while running: unchecked = hand to agent immediately to correct the current step; checked = queue it as the next instruction after the current step finishes',
       'followup.label': 'Take effect now (correct current step)',
       'dock.expand.title': 'Expand input box',
@@ -593,6 +582,10 @@ const boot = () => {
       'settings.theme.auto': 'Follow system',
       'settings.theme.light': 'Light',
       'settings.theme.dark': 'Dark',
+      'settings.system_config': '🛠 System configuration',
+      'settings.system_config_hint': 'Runtime overrides and system info',
+      'settings.skills': '🧩 Skills',
+      'settings.skills_hint': 'Registered skills and auto-generated drafts',
       'confirm.title': 'Confirm',
       'confirm.cancel': 'Cancel',
       'confirm.ok': 'OK',
@@ -655,6 +648,13 @@ const boot = () => {
       'step.auth.action': 'a protected operation',
       'step.auth.requested': 'Needs your approval',
       'step.auth.denied_prefix': 'Denied: ',
+      'step.question.title': 'Waiting for your answer',
+      'step.question.placeholder': 'Type an answer…',
+      'step.question.placeholder_choice': 'Choose one of the options above',
+      'step.question.send': 'Answer',
+      'step.question.answered': 'Answered: {answer}',
+      'step.question.expired': 'Not answered: {reason}',
+      'step.question.not_delivered': 'Not delivered: {reason}',
       'section.findings': 'Findings',
       'section.fields': 'Fields',
       'section.files': 'Files',
@@ -871,6 +871,8 @@ const boot = () => {
       'sidebar.empty_detail': 'No sessions yet. Submit a task and it appears here; sessions started with --workspace are grouped under that workspace.',
       'sidebar.ws.temporary_hint': 'Sessions without a workspace (agent run --workspace): each task writes into its own temporary directory',
       'sidebar.ws.title': 'Workspace {path}',
+      'sidebar.sessions.more': '{count} more sessions',
+      'sidebar.sessions.less': 'Show less',
       'sidebar.unavailable': 'Cannot read the session list right now: {reason}',
       'time.just_now': 'just now',
       'time.minutes_ago': '{count} min ago',
@@ -970,6 +972,14 @@ const boot = () => {
     if (document.title) document.title = t('page.title');
     const metaDesc = document.querySelector('meta[name="description"]');
     if (metaDesc) metaDesc.content = t('page.description');
+
+    // The run and result headings are owned by the view once a task exists: the model-written
+    // title (or the instruction standing in for it) replaced the `data-i18n` empty-state text,
+    // so re-render them from state instead of leaving the static translation in place.
+    refreshTaskHeading();
+    if (!$('resultCard').classList.contains('hidden')) {
+      renderResultHeading(state.resultWord, state.resultTaskId);
+    }
   }
 
   /** Set language and persist it. */
@@ -983,7 +993,6 @@ const boot = () => {
   // ---------------------------------------------------------------------------
   const SAME_ORIGIN = /^https?:$/.test(location.protocol);
   const DEFAULT_BACKEND = 'http://127.0.0.1:18182';
-  const STORE_SESSION = 'b4.agent.web.session';
   const STORE_BACKEND = 'b4.agent.web.backend';
   /** The sidebar's own preferences (collapsed panel, folded workspace groups). */
   const STORE_SIDEBAR = 'b4.agent.web.sidebar';
@@ -999,6 +1008,8 @@ const boot = () => {
   const STORE_EFFORT = 'b4.agent.web.effort';
   /** How often the workspace/session tree refreshes while the tab is visible. */
   const SIDEBAR_REFRESH_MS = 15000;
+  /** Sessions shown per workspace group before the rest fold behind a "more" toggle. */
+  const SIDEBAR_SESSION_LIMIT = 5;
   /** Palette choice: `auto` (follow the OS), `light` or `dark`. */
   const STORE_THEME = 'b4.agent.web.theme';
 
@@ -1070,6 +1081,7 @@ const boot = () => {
     'verify.verdict', 'gate.evaluated', 'repair.round', 'repair.exhausted',
     'finish.repair', 'finish.amend', 'nudge', 'isolation.merge',
     'access.requested', 'access.resolved',
+    'question.asked', 'question.answered', 'question.expired',
     'goal.pinned', 'plan.update', 'goal.changed',
     'browser.channel.selected',
   ];
@@ -1152,6 +1164,8 @@ const boot = () => {
     runMinimal: true,
     /** Folded workspace groups, keyed by group id (persisted with [STORE_SIDEBAR]). */
     sidebarGroups: {},
+    /** Groups whose session list is expanded past [SIDEBAR_SESSION_LIMIT], keyed by group id. */
+    sidebarExpanded: {},
     /** Whether the floating composer dock is shrunk down to a one-row pill. */
     composerMinimized: false,
     /** The workspace new tasks run in: an absolute directory, or `''` for the per-task default. */
@@ -1170,10 +1184,18 @@ const boot = () => {
     taskText: '',
     /** The model-written title of the task in view (`task.titled`), or `''` until it arrives. */
     taskTitle: '',
+    /** What the heading shows while the model is still naming the task (the instruction, or a
+        placeholder label). Kept so a language switch can re-render the heading. */
+    pendingTitle: '',
     /** The group tool calls currently fold under: an intent row, or a plain head when the model stated none. */
     currentGroup: null,
     /** The outcome word of the result on screen (`done` / `failed` / `cancelled`), for late re-renders. */
     resultWord: 'done',
+    /** Live answer cards, keyed by questionId: `question.answered`/`expired` disables them. */
+    questionCards: new Map(),
+    /** Which task the rendered result belongs to, so its heading names that task even while
+        the live run keeps its own title (see [titleStateFor]). */
+    resultTaskId: null,
     /** When non-null, the result panel is showing a historical task fetched on demand.
         `state.taskId` still points to the active/latest task; this is purely a view override. */
     viewingTaskId: null,
@@ -1619,18 +1641,20 @@ const boot = () => {
     const text = shorten(title, 80);
     if (!text) return;
     state.taskTitle = text;
+    state.pendingTitle = '';
     const node = $('runTitle');
     node.textContent = text;
     node.classList.remove('pending', 'idle');
     node.title = state.taskText || text;
     document.title = text + ' · Browser4';
     // A short task can finish before its title does: the result is already on screen.
-    if (!$('resultCard').classList.contains('hidden')) renderResultHeading(state.resultWord);
+    if (!$('resultCard').classList.contains('hidden')) renderResultHeading(state.resultWord, state.resultTaskId);
   }
 
   /** The instruction stands in for the title while the model is still naming the task. */
   function showPendingTitle(instruction) {
     state.taskTitle = '';
+    state.pendingTitle = instruction || '';
     const node = $('runTitle');
     node.textContent = shorten(instruction, 80) || t('running');
     node.classList.remove('idle');
@@ -1652,11 +1676,12 @@ const boot = () => {
     if (!value || state.taskText) return;
     state.taskText = value;
     $('runTitle').title = value;
-    if (state.taskTitle && !$('resultCard').classList.contains('hidden')) renderResultHeading(state.resultWord);
+    if (state.taskTitle && !$('resultCard').classList.contains('hidden')) renderResultHeading(state.resultWord, state.resultTaskId);
   }
 
   function resetTaskTitle() {
     state.taskTitle = '';
+    state.pendingTitle = '';
     state.taskText = '';
     const node = $('runTitle');
     node.textContent = t('run.no_task');
@@ -1664,6 +1689,18 @@ const boot = () => {
     node.classList.add('idle');
     node.title = '';
     document.title = t('page.title');
+  }
+
+  /**
+   * Re-render the run heading from state after the dictionary changed.
+   *
+   * `#runTitle` carries `data-i18n="run.no_task"` for its first paint, so the static i18n
+   * pass would otherwise paint "no task yet" over a task that is in view.
+   */
+  function refreshTaskHeading() {
+    if (state.taskTitle) setTaskTitle(state.taskTitle);
+    else if (state.pendingTitle) showPendingTitle(state.pendingTitle);
+    else resetTaskTitle();
   }
 
   /** A file-name-safe form of the task title, for the downloaded report. */
@@ -1945,6 +1982,7 @@ const boot = () => {
   const resultPath = () => '/api/commands/' + enc(state.taskId) + '/result?sessionId=' + enc(state.session);
   const statsPath = () => '/api/commands/' + enc(state.taskId) + '/stats?sessionId=' + enc(state.session);
   const inputPath = () => '/api/commands/' + enc(state.taskId) + '/input';
+  const answerPath = () => '/api/commands/' + enc(state.taskId) + '/answer';
   const cancelPath = () => '/api/commands/' + enc(state.taskId) + '/cancel';
   const eventsPath = (after) => '/api/commands/' + enc(state.taskId) + '/events?after=' + after +
     '&limit=200&sessionId=' + enc(state.session);
@@ -1971,6 +2009,10 @@ const boot = () => {
   function applyBackendLinks() {
     $('linkStatus').href = apiUrl('/status.html');
     $('linkPages').href = apiUrl('/pages.html');
+    const systemConfig = $('linkSystemConfig');
+    if (systemConfig) systemConfig.href = apiUrl('/config.html');
+    const skills = $('linkSkills');
+    if (skills) skills.href = apiUrl('/skills.html');
   }
 
   // ---------------------------------------------------------------------------
@@ -2331,6 +2373,106 @@ const boot = () => {
     addRow({ icon: '🔐', title: t('step.auth.requested'), detail: text, cls: 'bad', timeMs: ev.epochMillis });
   }
 
+  /**
+   * A `system.askUser` question: a card the operator can answer in place.
+   *
+   * The status word stays `running` while the agent waits, so this card is the only thing
+   * on the page that says the run is blocked on the operator. The answer goes straight to
+   * `POST /api/commands/{id}/answer`, not through the composer: a steer would be delivered
+   * after the blocking tool returns, which is exactly too late.
+   */
+  function renderQuestion(ev) {
+    const detail = ev.detail || {};
+    const questionId = detail.questionId || '';
+    // The status envelope can seed the card before the replay reaches `question.asked`
+    // (a compacted log), and the replay itself may reach it twice: one card per question.
+    if (questionId && state.questionCards.has(questionId)) return;
+    const question = detail.question || ev.text || '';
+    const options = Array.isArray(detail.options) ? detail.options : [];
+    const allowFreeText = detail.allowFreeText !== false;
+    const parts = addRow({
+      icon: '❓',
+      title: t('step.question.title'),
+      detail: shorten(question, 600),
+      cls: 'bad',
+      timeMs: ev.epochMillis,
+    });
+    const card = el('div', 'question-card');
+    const status = el('div', 'question-status');
+    const buttons = [];
+    const input = el('input', 'question-input');
+    input.type = 'text';
+    input.placeholder = allowFreeText
+      ? t('step.question.placeholder')
+      : t('step.question.placeholder_choice');
+    if (!allowFreeText) input.style.display = 'none';
+
+    const submit = async (answer) => {
+      const text = (answer != null ? answer : input.value).trim();
+      if (!text) return;
+      try {
+        const reply = await apiJson(answerPath(), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ questionId, text }),
+        }, 20000);
+        if (reply && reply.answered) {
+          status.textContent = '';
+        } else {
+          status.textContent = t('step.question.not_delivered', {
+            reason: (reply && reply.reason) || '',
+          });
+        }
+      } catch (error) {
+        status.textContent = t('step.question.not_delivered', { reason: friendlyError(error) });
+      }
+    };
+
+    if (options.length) {
+      const choices = el('div', 'question-options');
+      options.forEach((option) => {
+        const choice = el('button', 'btn question-option', option);
+        choice.addEventListener('click', () => { void submit(option); });
+        buttons.push(choice);
+        choices.appendChild(choice);
+      });
+      card.appendChild(choices);
+    }
+
+    const entry = el('div', 'question-entry');
+    entry.appendChild(input);
+    const send = el('button', 'btn primary', t('step.question.send'));
+    send.addEventListener('click', () => { void submit(); });
+    buttons.push(send);
+    entry.appendChild(send);
+    if (!allowFreeText) entry.style.display = 'none';
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        void submit();
+      }
+    });
+    card.appendChild(entry);
+    card.appendChild(status);
+    parts.content.appendChild(card);
+    if (questionId) state.questionCards.set(questionId, { card, input, buttons, status });
+  }
+
+  /** Disable the answer card once its question was answered or expired. */
+  function resolveQuestionCard(ev, answered) {
+    const detail = ev.detail || {};
+    const questionId = detail.questionId || '';
+    const card = state.questionCards.get(questionId);
+    if (!card) return;
+    state.questionCards.delete(questionId);
+    card.card.classList.add('resolved');
+    card.input.disabled = true;
+    card.buttons.forEach((button) => { button.disabled = true; });
+    card.status.textContent = answered
+      ? t('step.question.answered', { answer: detail.answer || '' })
+      : t('step.question.expired', { reason: detail.reason || '' });
+  }
+
   function renderGoal(ev) {
     const detail = ev.detail || {};
     const text = detail.text || ev.text || '';
@@ -2435,6 +2577,9 @@ const boot = () => {
     else if (type === 'task.titled') setTaskTitle(ev.text);
     else if (type === 'steer' || type === 'follow_up' || type === 'steering.undelivered' || type === 'follow_up.undelivered') renderSteer(ev);
     else if (type === 'access.requested') renderAccess(ev);
+    else if (type === 'question.asked') renderQuestion(ev);
+    else if (type === 'question.answered') resolveQuestionCard(ev, true);
+    else if (type === 'question.expired') resolveQuestionCard(ev, false);
     else if (type === 'goal.pinned') renderGoal(ev);
     else if (type === 'plan.update') renderPlan(ev);
     else if (type === 'run.usage') renderUsage(ev);
@@ -2853,11 +2998,28 @@ const boot = () => {
   }
 
   /**
+   * Title + instruction of the task a rendered result belongs to.
+   *
+   * Switching tasks inside a session (`jumpToTask`) renders another task's result while the
+   * live run keeps its own naming in `state.taskTitle` / `state.taskText`. The heading must
+   * follow the result on screen, so a task that is not the live one is read from the session
+   * tree — the same rows the sidebar and the dot rail label themselves with.
+   */
+  function titleStateFor(taskId) {
+    const owner = taskId || state.resultTaskId || state.viewingTaskId || state.taskId;
+    if (owner && owner !== state.taskId) {
+      const known = findKnownTask(owner);
+      return { title: (known && known.title) || '', text: (known && known.instruction) || '' };
+    }
+    return { title: state.taskTitle, text: state.taskText };
+  }
+
+  /**
    * The outcome hero: state icon, status pill, the task's title and, under it, the
    * instruction the title stands for. Rendered on its own so a title that arrives after
    * the result (a short task, a slow naming request) refreshes it in place.
    */
-  function renderResultHeading(word) {
+  function renderResultHeading(word, taskId) {
     const kind = { done: 'ok', failed: 'err', cancelled: 'warn' }[word] || 'warn';
     const card = $('resultCard');
     card.classList.toggle('is-failed', word === 'failed');
@@ -2870,16 +3032,17 @@ const boot = () => {
     icon.textContent = { done: '✓', failed: '✕', cancelled: '⏹' }[word] || '·';
     icon.title = statusText(word);
     // The model's title names the task; without one the instruction does, more quietly.
+    const view = titleStateFor(taskId);
     const heading = $('resultTitle');
-    heading.textContent = state.taskTitle || shorten(state.taskText, 80) || t('result.title');
-    heading.classList.toggle('fallback', !state.taskTitle);
-    heading.title = state.taskText || '';
+    heading.textContent = view.title || shorten(view.text, 80) || t('result.title');
+    heading.classList.toggle('fallback', !view.title);
+    heading.title = view.text || '';
     // The instruction stays visible under the title, so the outcome is never read out of
     // context once a short model-written title replaces it in the heading.
     const taskLine = $('resultTaskLine');
-    const instruction = (state.taskText || '').trim();
-    taskLine.textContent = state.taskTitle && instruction ? shorten(instruction, 140) : '';
-    taskLine.title = state.taskTitle ? instruction : '';
+    const instruction = (view.text || '').trim();
+    taskLine.textContent = view.title && instruction ? shorten(instruction, 140) : '';
+    taskLine.title = view.title ? instruction : '';
     taskLine.hidden = !taskLine.textContent;
   }
 
@@ -2923,8 +3086,9 @@ const boot = () => {
     show(card, true);
 
     const word = status ? statusWord(status) : (state.failure ? 'failed' : 'done');
+    state.resultTaskId = ownerTaskId || null;
     state.resultWord = word;
-    renderResultHeading(word);
+    renderResultHeading(word, state.resultTaskId);
 
     const failureText = (state.failure && state.failure.text) ||
       (status && status.message) || t('result.failure.fallback');
@@ -3376,12 +3540,14 @@ const boot = () => {
     state.lastSeq = 0;
     state.seen.clear();
     state.toolRows.clear();
+    state.questionCards.clear();
     state.startedAt = null;
     state.lastEventAt = null;
     state.stats = null;
     state.failure = null;
     state.source = 'idle';
     state.resultRevealed = false;
+    state.resultTaskId = null;
     state.finalModelText = null;
     state.finishedAt = null;
     state.replayingFinished = false;
@@ -3444,6 +3610,16 @@ const boot = () => {
       const status = await apiJson(statusPath(), {}, 10000);
       if (status && status.startedTime) state.startedAt = Date.parse(status.startedTime) || Date.now();
       if (status && status.title) setTaskTitle(status.title);
+      // A task restored while it is blocked on `system.askUser`: the replayed steps normally
+      // carry the card, but a compacted log would hide it, so the status field seeds it.
+      const pending = status && status.pendingQuestion;
+      if (pending && pending.questionId) {
+        renderQuestion({
+          type: 'question.asked',
+          detail: pending,
+          epochMillis: Date.parse(pending.askedAt) || Date.now(),
+        });
+      }
       // An already-finished task is a replay, not a run that ends while we watch it: the
       // outcome is reported quietly (no "任务完成" toast) when the replayed log completes.
       if (status && status.isDone) state.replayingFinished = true;
@@ -3491,6 +3667,7 @@ const boot = () => {
     writeStore(STORE_SIDEBAR, JSON.stringify({
       collapsed: !!state.sidebarCollapsed,
       groups: state.sidebarGroups || {},
+      expanded: state.sidebarExpanded || {},
     }));
   }
 
@@ -3517,6 +3694,7 @@ const boot = () => {
     // it once writes the preference, and we always respect what the user last chose.
     state.sidebarCollapsed = prefs.collapsed === undefined ? true : !!prefs.collapsed;
     state.sidebarGroups = prefs.groups && typeof prefs.groups === 'object' ? prefs.groups : {};
+    state.sidebarExpanded = prefs.expanded && typeof prefs.expanded === 'object' ? prefs.expanded : {};
     applySidebarLayout();
   }
 
@@ -4150,7 +4328,19 @@ const boot = () => {
         wrap.appendChild(path);
       }
       const body = el('div', 'ws-body');
-      group.sessions.forEach((session) => body.appendChild(sessionRow(session)));
+      sessionRowsFor(group).forEach((session) => body.appendChild(sessionRow(session)));
+      if ((group.sessions || []).length > SIDEBAR_SESSION_LIMIT) {
+        const expanded = sessionsExpanded(group);
+        const hidden = group.sessions.length - SIDEBAR_SESSION_LIMIT;
+        const more = el('button', 'ws-more');
+        more.type = 'button';
+        more.textContent = expanded
+          ? t('sidebar.sessions.less')
+          : t('sidebar.sessions.more', { count: hidden });
+        more.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+        more.addEventListener('click', () => toggleSessionOverflow(group));
+        body.appendChild(more);
+      }
       wrap.appendChild(body);
       tree.appendChild(wrap);
     });
@@ -4158,6 +4348,29 @@ const boot = () => {
     tree.scrollTop = scrollTop;
     // Rebuild the dot rail — active session/task info may have just changed.
     renderTaskNav();
+  }
+
+  /** Whether a group shows every session or only the newest [SIDEBAR_SESSION_LIMIT]. */
+  function sessionsExpanded(group) {
+    const pref = (state.sidebarExpanded || {})[group.id];
+    if (pref === true || pref === false) return pref;
+    // Never hide the session the operator is looking at behind the toggle.
+    const index = (group.sessions || []).findIndex((session) => session.sessionId === state.session);
+    return index >= SIDEBAR_SESSION_LIMIT;
+  }
+
+  /** The rows a group renders: every session when expanded, else the newest ones. */
+  function sessionRowsFor(group) {
+    const sessions = group.sessions || [];
+    return sessionsExpanded(group) ? sessions : sessions.slice(0, SIDEBAR_SESSION_LIMIT);
+  }
+
+  function toggleSessionOverflow(group) {
+    // Store the explicit choice so it survives the refresh, including "collapse" while the
+    // active session sits beyond the limit (an auto-expanded group would otherwise ignore it).
+    state.sidebarExpanded[group.id] = !sessionsExpanded(group);
+    writeSidebarPrefs();
+    renderSessionTree();
   }
 
   /** The friendly name of a session: the **first (oldest)** task in that session, once
@@ -4242,7 +4455,7 @@ const boot = () => {
   }
 
   /**
-   * Switch the page to another session: the URL, the stored session and the composer all
+   * Switch the page to another session: the URL, the composer and the run panel all
    * follow, then the session's context is restored into the run panel. A running task
    * belongs to the session that started it, so switching is refused while it runs — the
    * same rule the settings dialog uses.
@@ -4255,7 +4468,6 @@ const boot = () => {
     }
     const changed = sessionId !== state.session;
     state.session = sessionId;
-    writeStore(STORE_SESSION, sessionId);
     // Switching to a listed session means it already exists: hide the picker immediately and
     // let the context load confirm it (an empty one flips back to "new" on its 404).
     setSessionNew(false);
@@ -4274,7 +4486,6 @@ const boot = () => {
   async function startNewSession() {
     if (state.running) { toast(t('session.busy_new'), 'warn'); return; }
     state.session = newSessionId();
-    writeStore(STORE_SESSION, state.session);
     // A brand-new session is the one place a workspace can still be chosen.
     setSessionNew(true);
     syncComposerSession();
@@ -4528,19 +4739,19 @@ const boot = () => {
   function readInitialState() {
     const params = new URLSearchParams(location.search);
     const storedBackend = readStore(STORE_BACKEND);
-    const storedSession = readStore(STORE_SESSION);
     // A page served by a backend talks to that backend unless ?backend= says
     // otherwise; a stored choice must not outlive the server it was made against.
     state.backend = (params.get('backend') || (SAME_ORIGIN ? location.origin : storedBackend) || DEFAULT_BACKEND)
       .replace(/\/+$/, '');
-    state.session = params.get('session') || params.get('s') || storedSession || newSessionId();
-    writeStore(STORE_SESSION, state.session);
+    // The session lives in the URL, not in localStorage: a page opened without `?session=`
+    // starts a new conversation, so the showcase's "去运行" link and a plain agent.html
+    // address no longer inherit whichever session was last used. A refresh still restores
+    // the same session because the generated id is stamped into the address bar below.
+    const freshSession = !(params.get('session') || params.get('s'));
+    state.session = params.get('session') || params.get('s') || newSessionId();
     // The workspace the next task runs in: remembered across visits, `''` for the default.
     state.workspace = readStore(STORE_WORKSPACE) || '';
 
-    syncComposerSession();
-    $('taskInput').placeholder = t('task.placeholder');
-    applyBackendLinks();
     // `?task=` opens a task started elsewhere (the terminal prints it); the settings dialog
     // no longer carries an input for it, so the URL is the one way in.
     const taskParam = params.get('task');
@@ -4548,14 +4759,18 @@ const boot = () => {
     // prefilled instead of the reader copying the prompt by hand. Drop it from the address
     // bar afterwards so a refresh restores the (now editable) draft rather than resetting it.
     const promptParam = params.get('prompt');
-    if (promptParam) {
-      params.delete('prompt');
+    // Stamp the generated session id into the address bar, so a refresh reopens this
+    // conversation instead of starting yet another one. `?task=` / `?backend=` are left alone:
+    // loadExistingTask owns the task parameter once it has read the task.
+    if (freshSession) params.set('session', state.session);
+    if (promptParam) params.delete('prompt');
+    if (freshSession || promptParam) {
       const query = params.toString();
       try {
         history.replaceState(null, '', location.pathname + (query ? '?' + query : ''));
       } catch (ignored) { /* file:// — the composer is still prefilled */ }
     }
-    return { taskParam, promptParam };
+    return { taskParam, promptParam, freshSession };
   }
 
   function bindEvents() {
@@ -5053,7 +5268,12 @@ const boot = () => {
   }
 
   async function init() {
-    const { taskParam, promptParam } = readInitialState();
+    const { taskParam, promptParam, freshSession } = readInitialState();
+    // The resolved session/backend are now in `state`: paint the parts of the shell that
+    // name them.
+    syncComposerSession();
+    $('taskInput').placeholder = t('task.placeholder');
+    applyBackendLinks();
     // Apply language before anything renders its UI state
     applyLanguage();
     updateLangToggle();
@@ -5092,8 +5312,12 @@ const boot = () => {
     probeBackend(true);
     void loadSessions(true);
     // A page opened on a session that already has context restores it, so a refresh (or a
-    // console link handed over from `-i`) does not look like a brand-new conversation.
-    if (!taskParam) void loadSessionContext(state.session);
+    // console link handed over from `-i`) does not look like a brand-new conversation. A
+    // freshly generated session has nothing to restore and must keep the workspace picker.
+    if (!taskParam) {
+      if (freshSession) setSessionNew(true);
+      else void loadSessionContext(state.session);
+    }
     // The tree is cheap to read and worth keeping current: a task started from another
     // terminal shows up here without a reload. Hidden tabs skip it (no wasted requests).
     setInterval(() => { if (!document.hidden) void loadSessions(false); }, SIDEBAR_REFRESH_MS);

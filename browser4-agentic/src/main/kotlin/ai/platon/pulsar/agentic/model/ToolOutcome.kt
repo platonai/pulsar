@@ -82,6 +82,9 @@ data class ToolOutcome(
             "mvnBuild" to 3_000,
             "shell" to 3_000,
             "shellOutput" to 3_000,
+            // `shellWait` answers with the status line plus the same output tail `shellOutput`
+            // returns, so it needs the same budget; `shellKill`/`shellStatus` are one-liners.
+            "shellWait" to 3_000,
             "read" to 1_600,
             // Each line is dense (`path:line: text`), so a grep result carries more usable
             // signal per character than a file body. 1,600 chars showed ~6 matches out of the

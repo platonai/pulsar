@@ -196,6 +196,16 @@ data class CommandStatus(
      * replay the step log to learn the name.
      */
     var title: String? = null,
+
+    /**
+     * The question the run is waiting on (`system.askUser`), or `null` when it is not
+     * waiting on one.
+     *
+     * Carried on the envelope because every client polls the status: "running" alone
+     * cannot tell a blocked-on-the-operator run from a slow one. The status word stays
+     * `running`, deliberately — waiting is not a lifecycle state.
+     */
+    var pendingQuestion: ai.platon.pulsar.agentic.tools.PendingQuestion? = null,
 ) {
     val status: String get() = ResourceStatus.getStatusText(statusCode)
     var lastModifiedTime: Instant? = null
@@ -422,6 +432,8 @@ fun AgentTaskStatus.toCommandStatus(): CommandStatus {
     // answerable from that poll.
     status.goal = this.goal
     status.title = this.title
+    // The question the run is blocked on, so a status poll answers "is it waiting for me".
+    status.pendingQuestion = this.pendingQuestion
     // The page this task ended on. AgentTaskStatus now carries it (observed from
     // the live page, see DocumentHttpStatus); before that the conversion dropped
     // it and every agent/loop record shipped the model's 201/"created" default.

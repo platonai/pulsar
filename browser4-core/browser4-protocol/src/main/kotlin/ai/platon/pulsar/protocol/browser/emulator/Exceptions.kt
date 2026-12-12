@@ -16,6 +16,7 @@
 package ai.platon.pulsar.protocol.browser.emulator
 
 import ai.platon.pulsar.api.WebDriver
+import ai.platon.pulsar.api.model.BrowserUnavailableException
 import ai.platon.pulsar.api.model.WebDriverException
 import java.time.Duration
 
@@ -85,6 +86,22 @@ class NavigateTaskCancellationException : IllegalStateException {
     constructor(cause: Throwable) : super(cause) {
     }
 }
+
+/**
+ * The browser could not be launched after several consecutive attempts, so the driver pool
+ * stopped trying.
+ *
+ * A launch failure is not a per-page failure: when the profile is locked or the binary is
+ * gone, every page of the crawl would fail the same way.  Retrying each page with the normal
+ * backoff only burns the task timeout, so the pool latches this terminal failure and every
+ * later fetch fails immediately with the launch error as its reason.  It extends
+ * [BrowserUnavailableException] so the fetch layer can tell it apart from a temporary
+ * driver-level failure.
+ * */
+class BrowserLaunchExhaustedException(
+    message: String,
+    cause: Throwable? = null,
+) : BrowserUnavailableException(message, cause)
 
 open class WebDriverPoolException(
     val browserId: String,

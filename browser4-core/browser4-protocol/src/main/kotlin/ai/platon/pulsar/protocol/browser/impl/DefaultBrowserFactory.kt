@@ -187,8 +187,11 @@ class DefaultBrowserFactory(
         logger.info("'{}' ready on {}:{} (pid={})", resolver.id, host, port, process.pid())
 
         // 6. 连接。连接失败必须就地回收子进程，否则一次失败就是一次进程泄漏。
+        //    resolver 可以先接管：没有 Chromium HTTP 发现链路（/json/new、/devtools/page）
+        //    的引擎（lightpanda）在这里构造自己的 Browser；返回 null 时沿用默认链路。
         val browser = try {
-            launcher.connect(port, launcherOptions.settings)
+            resolver.connectCdp(browserId, host, port, launcherOptions.settings)
+                ?: launcher.connect(port, launcherOptions.settings)
         } catch (e: Exception) {
             runCatching { process.destroyForcibly() }
             throw BrowserLaunchException(

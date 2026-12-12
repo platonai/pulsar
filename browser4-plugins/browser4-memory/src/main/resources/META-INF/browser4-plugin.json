@@ -1,0 +1,11 @@
+{
+  "name": "browser4-memory",
+  "version": "${project.version}",
+  "sdkVersion": "${parent.version}",
+  "description": "Generic agent memory: L0 event log, SQLite search index, PEM knowledge fusion, external memory bridge and the memory.* tools",
+  "dependsOn": ["browser4-skeleton", "browser4-agentic"],
+  "autoConfigurationClasses": [
+    "ai.platon.pulsar.memory.config.MemoryAutoConfiguration",
+    "ai.platon.pulsar.memory.config.MemoryExternalAutoConfiguration"
+  ]
+}

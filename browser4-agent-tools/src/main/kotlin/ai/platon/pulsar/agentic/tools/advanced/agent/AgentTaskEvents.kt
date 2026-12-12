@@ -270,6 +270,25 @@ data class AgentTaskEvent(
         /** A pending access request was approved or denied (`detail`: `requestId`, `decision`, `reason`). */
         const val TYPE_ACCESS_RESOLVED = "access.resolved"
 
+        // ── Questions to the operator (`system.askUser`) ────────────────────
+        //
+        // A run that is waiting for an answer is still `running`; these steps are the
+        // only external evidence of WHY it is not making progress, and the answered
+        // step is what tells a late-attaching viewer which answer the run received.
+        // `AgentTaskStatus.pendingQuestion` carries the live question for status polls.
+
+        /**
+         * The agent is waiting for an operator answer (`detail`: `questionId`, `question`,
+         * `options`, `allowFreeText`, `expiresAt`).
+         */
+        const val TYPE_QUESTION_ASKED = "question.asked"
+
+        /** The question was answered (`detail`: `questionId`, `answer`, `source`). */
+        const val TYPE_QUESTION_ANSWERED = "question.answered"
+
+        /** The question ended unanswered (`detail`: `questionId`, `question`, `reason`). */
+        const val TYPE_QUESTION_EXPIRED = "question.expired"
+
         /**
          * A browsing task selected the browser channel it drives (`detail`: `policyVersion`,
          * `action`, `target`, `command`, `reason`, `at`).

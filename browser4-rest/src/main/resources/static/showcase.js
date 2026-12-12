@@ -15,7 +15,7 @@ const STORE_LANG = 'b4.showcase.lang';
 /** The Agent console stores the same preference; honour it on a first visit here. */
 const STORE_LANG_FALLBACK = 'b4.agent.web.lang';
 const THEME_KEY = 'b4.showcase.theme';
-/** Case data (13 categories, 82 cases) lives in its own JSON file. */
+/** Case data lives in its own JSON file; category and case counts are read from it at runtime. */
 const CASES_URL = './showcase-cases.json';
 
 /** Card element → case data, so the prompt dialog can read the full text. */

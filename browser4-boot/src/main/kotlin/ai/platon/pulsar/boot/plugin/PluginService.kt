@@ -1,7 +1,9 @@
 package ai.platon.pulsar.boot.plugin
 
+import ai.platon.browser4.behavior.BrowserBehavior
 import ai.platon.pulsar.agentic.tools.CustomToolRegistry
 import ai.platon.pulsar.common.getLogger
+import ai.platon.pulsar.protocol.browser.resolver.BrowserBinaryResolverRegistry
 import ai.platon.pulsar.skeleton.plugin.PluginManifest
 import org.springframework.context.ApplicationContext
 import java.nio.file.Files
@@ -203,7 +205,7 @@ class PluginService(
 
     private fun toPluginInfo(jarPath: Path): PluginInfo {
         val manifest = readManifest(jarPath)
-        val loaded = isPluginLoaded(manifest)
+        val loaded = isPluginLoaded(manifest, jarPath)
 
         return PluginInfo(
             fileName = jarPath.name,
@@ -222,12 +224,19 @@ class PluginService(
      * Checks (in order):
      * 1. Whether any of the plugin's auto-configuration classes are Spring beans
      * 2. Whether any tools from the plugin's domain are registered in [CustomToolRegistry]
+     * 3. Whether an SPI provider declared in the plugin JAR's `META-INF/services`
+     *    file is installed: a browser binary resolver discovered by
+     *    [BrowserBinaryResolverRegistry], or an interaction humanizer / stealth
+     *    provider discovered by [BrowserBehavior]. Plugins such as moli,
+     *    lightpanda and ghostcursor contribute only these SPI providers (no
+     *    Spring beans, no tool domain), so without this check they would always
+     *    report `loaded = false`.
      *
      * Using the thread-context classloader (which includes plugin JARs added by
      * [PluginClasspathEnhancer]) rather than [javaClass.classLoader] ensures we
      * find dynamically-loaded plugin classes.
      */
-    private fun isPluginLoaded(manifest: PluginManifest?): Boolean {
+    private fun isPluginLoaded(manifest: PluginManifest?, jarPath: Path? = null): Boolean {
         if (manifest == null) return false
 
         // Check 1: auto-configuration class beans
@@ -249,12 +258,81 @@ class PluginService(
         // tool domain is "image" (singular), so also try stripping a trailing "s".
         val baseName = manifest.name.removePrefix("browser4-")
         val candidateDomains = listOf(baseName, baseName.removeSuffix("s"))
-        return candidateDomains.any { domain ->
-            try {
-                CustomToolRegistry.instance.contains(domain)
-            } catch (_: Exception) {
-                false
+        if (candidateDomains.any { domain ->
+                try {
+                    CustomToolRegistry.instance.contains(domain)
+                } catch (_: Exception) {
+                    false
+                }
             }
+        ) {
+            return true
+        }
+
+        // Check 3: SPI providers contributed through ServiceLoader
+        if (jarPath != null) {
+            if (hasActiveServiceProvider(jarPath, BROWSER_BINARY_RESOLVER_SERVICE) {
+                    BrowserBinaryResolverRegistry.all().map { it.javaClass.name }
+                }
+            ) {
+                return true
+            }
+            if (hasActiveServiceProvider(jarPath, INTERACTION_HUMANIZER_SERVICE) {
+                    BrowserBehavior.installedHumanizers().map { it.javaClass.name }
+                }
+            ) {
+                return true
+            }
+            if (hasActiveServiceProvider(jarPath, BROWSER_STEALTH_PROVIDER_SERVICE) {
+                    BrowserBehavior.installedStealthProviders().map { it.javaClass.name }
+                }
+            ) {
+                return true
+            }
+        }
+
+        return false
+    }
+
+    /**
+     * Whether the plugin JAR declares an SPI provider for [serviceName] that is
+     * present in the installed provider set returned by [activeProviderClasses].
+     */
+    private fun hasActiveServiceProvider(
+        jarPath: Path,
+        serviceName: String,
+        activeProviderClasses: () -> Collection<String>,
+    ): Boolean {
+        val declared = readServiceProviderClasses(jarPath, serviceName)
+        if (declared.isEmpty()) return false
+        val active: Set<String> = runCatching { activeProviderClasses().toSet() }.getOrDefault(emptySet())
+        return declared.any { it in active }
+    }
+
+    /**
+     * Reads the provider class names declared in a JAR's
+     * `META-INF/services/<serviceName>` file, ignoring comments and blank lines.
+     */
+    internal fun readServiceProviderClasses(jarPath: Path, serviceName: String): Set<String> {
+        return try {
+            JarFile(jarPath.toFile()).use { jar ->
+                val entry = jar.getJarEntry("META-INF/services/$serviceName")
+                if (entry == null) {
+                    emptySet()
+                } else {
+                    jar.getInputStream(entry).bufferedReader(Charsets.UTF_8).useLines { lines ->
+                        lines.map { it.substringBefore('#').trim() }
+                            .filter { it.isNotEmpty() }
+                            .toSet()
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            logger.debug(
+                "Failed to read service file {} from {}: {}",
+                serviceName, jarPath.fileName, e.message
+            )
+            emptySet()
         }
     }
 
@@ -267,5 +345,14 @@ class PluginService(
             logger.debug("Failed to read manifest from {}: {}", jarPath.fileName, e.message)
             null
         }
+    }
+
+    private companion object {
+        private const val BROWSER_BINARY_RESOLVER_SERVICE =
+            "ai.platon.pulsar.protocol.browser.resolver.BrowserBinaryResolver"
+        private const val INTERACTION_HUMANIZER_SERVICE =
+            "ai.platon.browser4.behavior.humanization.InteractionHumanizer"
+        private const val BROWSER_STEALTH_PROVIDER_SERVICE =
+            "ai.platon.browser4.behavior.stealth.BrowserStealthProvider"
     }
 }

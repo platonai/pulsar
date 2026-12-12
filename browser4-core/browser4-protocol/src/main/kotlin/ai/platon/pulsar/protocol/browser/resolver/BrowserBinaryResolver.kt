@@ -1,5 +1,8 @@
 package ai.platon.pulsar.protocol.browser.resolver
 
+import ai.platon.pulsar.api.Browser
+import ai.platon.pulsar.api.BrowserId
+import ai.platon.pulsar.api.model.BrowserSettings
 import ai.platon.pulsar.common.config.ImmutableConfig
 import java.nio.file.Path
 
@@ -79,6 +82,26 @@ interface BrowserBinaryResolver {
     fun buildCdpStartCommand(
         cdpHost: String, cdpPort: Int, config: ImmutableConfig?
     ): List<String>? = null
+
+    /**
+     * 连接到本 resolver 刚启动的 CDP server，返回驱动它的 [Browser]。
+     *
+     * 默认返回 null —— 由工厂用 ``PulsarBrowser(port)``（Chromium 的 HTTP 发现链路，
+     * ``GET /json/list`` + ``PUT /json/new``）包装。某些非 Chromium 引擎没有这条链路：
+     * lightpanda 只提供根路径 ``ws://host:port/`` 的 CDP WebSocket，``/json/new``、
+     * ``/devtools/page/<id>``、``/devtools/browser/<id>`` 全部 404，且页面命令必须走
+     * ``Target.attachToTarget(flatten)`` 得到的 sessionId。这类引擎在 resolver 里
+     * 构造自己的 [Browser]（携带自定义 ``ChromeService``），工厂直接使用它。
+     *
+     * @param browserId 本次启动的浏览器身份（含 userDataDir）
+     * @param cdpHost CDP server 实际绑定的 host（工厂已确认端口就绪）
+     * @param cdpPort CDP server 实际监听的端口
+     * @param settings 会话设置
+     * @return 可用的 [Browser]，或 null 表示交回工厂的默认 HTTP 链路
+     */
+    fun connectCdp(
+        browserId: BrowserId, cdpHost: String, cdpPort: Int, settings: BrowserSettings
+    ): Browser? = null
 
     /**
      * profile 硬化 hook —— 在 browser 进程启动前调用。

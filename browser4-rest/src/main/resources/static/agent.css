@@ -290,13 +290,20 @@ html, body { margin: 0; }
 html { scroll-padding-bottom: calc(var(--composer-h) + 28px); }
 body {
   min-height: 100vh;
+  /* A column shell: `.wrap` takes whatever height is left, so neither the centered idle
+     page nor the docked result view needs a `calc(100vh - …)` floor — a floor that used
+     to add ~150px under a half-empty page and force a scrollbar. */
+  display: flex; flex-direction: column;
   background: var(--page-bg);
   color: var(--text);
   font: 14px/1.6 -apple-system, "Segoe UI", Roboto, "Helvetica Neue", "PingFang SC", "Microsoft YaHei", sans-serif;
-  /* Right column: the sidebar offset plus the shell's own padding. */
-  padding: 22px 22px calc(var(--composer-h) + 34px) calc(var(--sidebar-w) + 26px);
+  /* Right column: the sidebar offset plus the shell's own padding. The composer's room is
+     reserved below only while it floats (`composer-docked`); while idle it sits in the flow
+     and reserving it there is what left empty scroll space under the page. */
+  padding: 22px 22px 22px calc(var(--sidebar-w) + 26px);
   transition: padding-left .16s ease;
 }
+body.composer-docked { padding-bottom: calc(var(--composer-h) + 34px); }
 body.sidebar-collapsed { --sidebar-w: 0px; }
 a { color: var(--blue); text-decoration: none; }
 a:hover { text-decoration: underline; }
@@ -307,7 +314,12 @@ kbd {
   border: 1px solid var(--border); border-bottom-width: 2px; background: var(--panel2);
 }
 .hidden { display: none !important; }
-.wrap { max-width: 760px; margin: 0 auto; }
+.wrap {
+  max-width: 760px; width: 100%; margin: 0 auto;
+  /* Stretches to the viewport (minus the shell's padding) and grows with its content, so
+     `.main` can fill the leftovers instead of relying on a hand-measured min-height. */
+  flex: 1 1 auto; display: flex; flex-direction: column;
+}
 body.sidebar-collapsed .wrap { margin-left: auto; margin-right: auto; }
 /* the <noscript> fallback (inline styles would need style-src 'unsafe-inline') */
 .wrap.noscript-note { padding: 20px; color: var(--err-fg-soft); }
@@ -378,7 +390,9 @@ h1 { font-size: 18px; line-height: 1.25; margin: 0; font-weight: 650; }
 /* ---------- main ---------- */
 .main {
   display: flex; flex-direction: column; gap: 16px;
-  min-height: calc(100vh - 132px);
+  /* Fill what the header leaves in `.wrap`; the page scrolls only when the content is
+     actually taller than the viewport (no artificial 100vh floor). */
+  flex: 1 1 auto;
 }
 /* Idle: the headline and the composer sit in the middle of the work area (the layout the
    page opens with). The class lands on <body> when a task starts or a session is opened. */
@@ -450,6 +464,12 @@ body.sidebar-collapsed .sidebar-opener {
 }
 .ws-group.collapsed .ws-path, .ws-group.collapsed .ws-body { display: none; }
 .ws-body { display: flex; flex-direction: column; }
+.ws-more {
+  appearance: none; width: 100%; padding: 5px 8px; cursor: pointer; font: inherit; font-size: 11.5px;
+  color: var(--muted); background: transparent; border: 0; border-top: 1px solid var(--border-soft);
+  text-align: left;
+}
+.ws-more:hover { background: var(--panel2); color: var(--text); }
 .sess {
   appearance: none; display: flex; flex-direction: column; gap: 1px; width: 100%;
   padding: 6px 8px; text-align: left; cursor: pointer; color: var(--text);
@@ -666,13 +686,14 @@ body.run-minimal .run-body { display: none; }
 
 .run-body {
   display: flex; flex-direction: column;
-  /* 让执行过程只露出少量步骤，结果面板独占主阅读区；打开时可更高。 */
-  max-height: 260px; overflow: auto; min-height: 0;
+  /* 让执行过程只露出少量步骤，结果面板独占主阅读区；打开时可更高。
+     这里只负责裁切：滚动条交给日志本身（#steps，JS 的自动跟随也读它的 scrollTop），
+     两层都 overflow:auto 会叠出外面那条多余的滚动条。 */
+  max-height: 260px; overflow: hidden; min-height: 0;
 }
 .steps {
   flex: 1 1 auto; position: relative;
   border: 1px solid var(--border); border-radius: 11px; background: var(--surface-code);
-  max-height: none;          /* 外层 run-body 已经限制 */
   /* No `scroll-behavior: smooth`: the log is pinned to its newest row on every step, and an
      animated scroll would still be gliding when the next step is measured. */
   min-height: 120px; overflow: auto; padding: 4px 2px;
@@ -1254,6 +1275,10 @@ pre.file-text {
   white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text);
 }
 .adv-grid { display: grid; gap: 14px; }
+.settings-links {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border-soft);
+}
 .adv-grid label { font-size: 12px; color: var(--muted); display: block; }
 .adv-grid .hint { font-size: 11.5px; color: var(--muted2); }
 .input-row { display: flex; gap: 6px; margin-top: 6px; }
@@ -1297,3 +1322,18 @@ pre.file-text {
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+/* A `system.askUser` question: an in-place answer card on the step that asked it. */
+.question-card { margin-top: 8px; display: flex; flex-direction: column; gap: 8px; }
+.question-card.resolved { opacity: .65; }
+.question-options, .question-entry { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.question-input {
+  flex: 1;
+  min-width: 180px;
+  padding: 6px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: var(--panel3);
+  color: var(--text);
+  font: inherit;
+}
+.question-status { font-size: 12px; color: var(--muted); }

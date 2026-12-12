@@ -14,7 +14,7 @@
 
     <groupId>ai.platon.pulsar</groupId>
     <artifactId>examples</artifactId>
-    <version>4.17.5-SNAPSHOT</version>
+    <version>4.17.7-SNAPSHOT</version>
 
     <packaging>pom</packaging>
 

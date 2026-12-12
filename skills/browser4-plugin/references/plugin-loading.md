@@ -29,6 +29,8 @@ Every plugin belongs to one of two loading categories, declared by `defaultEnabl
 
 `disable` always wins over `enable`. Opt-in plugins still ship in the `plugins/` directory and show up in `plugin list` / `GET /api/plugins` with `defaultEnabled: false, enabled: false` until enabled.
 
+`loaded` in `plugin list` / `GET /api/plugins` / the system status page is true when the plugin contributes something active: a Spring auto-configuration bean, a registered tool domain, or an SPI provider declared in the plugin JAR's `META-INF/services` and discovered by `BrowserBinaryResolverRegistry` (browser resolvers) or `BrowserBehavior` (interaction humanizers, stealth providers). SPI-only plugins (moli, lightpanda, obscura, ghostcursor, …) therefore report `loaded: true` while their provider is installed, even though they register no Spring beans.
+
 ## Override Properties
 
 Explicit overrides via system property, env var, or `application.properties`:

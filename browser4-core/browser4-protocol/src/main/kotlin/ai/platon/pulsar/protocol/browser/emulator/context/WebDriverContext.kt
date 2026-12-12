@@ -28,6 +28,7 @@ import ai.platon.pulsar.api.WebDriver
 import ai.platon.pulsar.protocol.browser.driver.WebDriverPoolManager
 import ai.platon.pulsar.protocol.browser.driver.WebDriverPoolManager.Companion.DRIVER_FAST_CLOSE_TIME_OUT
 import ai.platon.pulsar.protocol.browser.driver.WebDriverPoolManager.Companion.DRIVER_SAFE_CLOSE_TIME_OUT
+import ai.platon.pulsar.protocol.browser.emulator.BrowserLaunchExhaustedException
 import ai.platon.pulsar.protocol.browser.emulator.WebDriverPoolException
 import ai.platon.pulsar.protocol.browser.emulator.WebDriverPoolExhaustedException
 import ai.platon.pulsar.skeleton.common.AppSystemInfo
@@ -159,6 +160,13 @@ open class WebDriverContext(
     ): FetchResult {
         return try {
             browseFun()
+        } catch (e: BrowserLaunchExhaustedException) {
+            // The pool already gave up launching this browser: this is not a page-level
+            // failure that a retry can clear, so fail the page terminally and let the crawl
+            // report the launch error instead of retrying until the task timeout.
+            logger.warn("{}. [BrowserLaunchExhaustedException] Fail task {} terminally | {}",
+                task.page.id, task.id, e.message)
+            FetchResult.failed(task, e)
         } catch (e: IllegalWebDriverStateException) {
             handleIllegalWebDriverStateException(task, e)
         } catch (e: WebDriverPoolExhaustedException) {

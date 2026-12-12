@@ -1,6 +1,6 @@
 {
   "name": "browser4-cli",
-  "version": "4.17.5",
+  "version": "4.17.7",
   "description": "Browser automation CLI for AI agents",
   "type": "module",
   "files": [

@@ -779,13 +779,20 @@ class CodingAgentFileSystem(
      * Implemented as read + atomic rewrite rather than an `APPEND` open so the
      * append cannot interleave with a concurrent writer and cannot leave a
      * torn tail on crash.
+     *
+     * [expectedChecksum] is the same optimistic-concurrency guard as
+     * [writeFile]: a file that changed since it was read refuses the append
+     * instead of silently extending someone else's edit.
      */
-    suspend fun appendFile(path: String, content: String): String {
+    suspend fun appendFile(path: String, content: String, expectedChecksum: String? = null): String {
         mutationViolation()?.let { return errorResult(it) }
         val resolved = resolvePath(path, write = true) ?: return errorResult(unresolvedPath(path))
         if (resolved.isDirectory()) return errorResult("Cannot append to a directory: $path")
         protectionViolation(resolved)?.let { return errorResult(it) }
         mutationTargetViolation(resolved)?.let { return errorResult(it) }
+        expectedChecksum?.let { expected ->
+            concurrencyViolation(resolved, expected)?.let { return errorResult(it) }
+        }
 
         return try {
             snapshotFile(resolved)

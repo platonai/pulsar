@@ -2418,6 +2418,17 @@ pub(super) fn test_agent_supervise_reports_progress_and_verdicts(ctx: &mut E2ECt
             "toolCounts": {"b4.run": 120, "coding.read": 40},
         }),
     );
+    // One pending approval: the panel folds it into the same "waiting" line as a question.
+    mock_server.set_agent_access_view(
+        task_id,
+        serde_json::json!({
+            "taskId": task_id,
+            "state": "pending",
+            "pending": [{"requestId": "req-1", "effect": "fs.write", "target": "src/generated"}],
+            "grants": [],
+            "report": "1 pending request(s), 0 active grant(s)",
+        }),
+    );
 
     let run_result = run_command(ctx, &["agent", "supervise", task_id]);
     let stdout = &run_result.stdout;
@@ -2459,8 +2470,12 @@ pub(super) fn test_agent_supervise_reports_progress_and_verdicts(ctx: &mut E2ECt
         "the repair round must be visible:\n{stdout}"
     );
     assert!(
-        stdout.contains("access   ⏸ 1 pending"),
+        stdout.contains("waiting  ⏸ 1 pending approval"),
         "a blocked approval must not look like work:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("/approve req-1"),
+        "the waiting line names the decision:\n{stdout}"
     );
     assert!(
         stdout.contains("next     agent result agent-task-1"),

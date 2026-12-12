@@ -14,7 +14,7 @@
     <parent>
         <groupId>ai.platon.pulsar</groupId>
         <artifactId>browser4-core</artifactId>
-        <version>4.17.5-SNAPSHOT</version>
+        <version>4.17.7-SNAPSHOT</version>
     </parent>
 
     <artifactId>browser4-protocol</artifactId>

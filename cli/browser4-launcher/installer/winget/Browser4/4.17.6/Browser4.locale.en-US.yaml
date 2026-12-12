@@ -1,0 +1,36 @@
+PackageIdentifier: PlatonAI.Browser4
+PackageVersion: 4.17.6
+PackageLocale: en-US
+ManifestType: defaultLocale
+ManifestVersion: 1.5.0
+
+PackageName: Browser4
+PackageUrl: https://github.com/platonai/Browser4
+Publisher: Platon AI
+PublisherUrl: https://github.com/platonai
+PublisherSupportUrl: https://github.com/platonai/Browser4/issues
+Author: Platon AI
+License: Apache-2.0
+LicenseUrl: https://github.com/platonai/Browser4/blob/main/LICENSE
+Copyright: Copyright © 2024 Platon AI
+CopyrightUrl: https://github.com/platonai/Browser4/blob/main/NOTICE
+ShortDescription: Tray launcher for Browser4 browser automation + AI agent
+Description: |
+  Browser4 is a browser automation platform with an AI agent.  Double-click
+  the tray icon to start the backend and open agent.html in your default
+  browser.  The backend stays detached from the tray process — closing the
+  tray keeps the agent alive for the next launch.
+
+  Requirements:
+    - Windows 10 / 11, x64
+    - One-time ~250 MB download for the runtime bundle
+    - Chrome or Chromium (browser4-cli install auto-detects)
+
+Tags:
+  - browser
+  - automation
+  - ai
+  - agent
+  - testing
+  - headless
+  - tray

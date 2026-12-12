@@ -1,6 +1,8 @@
 package ai.platon.pulsar.boot.plugin
 
+import ai.platon.browser4.behavior.BrowserBehavior
 import org.junit.jupiter.api.Assertions.*
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import org.mockito.Mockito
@@ -14,6 +16,12 @@ import java.util.jar.Manifest
 import kotlin.io.path.*
 
 class PluginServiceTest {
+
+    private val browserBinaryResolverService =
+        "ai.platon.pulsar.protocol.browser.resolver.BrowserBinaryResolver"
+
+    private val interactionHumanizerService =
+        "ai.platon.browser4.behavior.humanization.InteractionHumanizer"
 
     // ---- Helpers ----
 
@@ -36,6 +44,7 @@ class PluginServiceTest {
         defaultEnabled: Boolean = true,
         sdkVersion: String? = null,
         autoConfigurationClasses: List<String> = listOf("java.lang.String"),
+        serviceProviders: Map<String, List<String>> = emptyMap(),
     ): Path {
         val sdkField = sdkVersion?.let { "\n                \"sdkVersion\": \"$it\"," } ?: ""
         val manifestJson = """
@@ -60,6 +69,11 @@ class PluginServiceTest {
             jos.putNextEntry(JarEntry("META-INF/browser4-plugin.json"))
             jos.write(manifestJson.toByteArray(Charsets.UTF_8))
             jos.closeEntry()
+            serviceProviders.forEach { (serviceName, providers) ->
+                jos.putNextEntry(JarEntry("META-INF/services/$serviceName"))
+                jos.write(providers.joinToString("\n").toByteArray(Charsets.UTF_8))
+                jos.closeEntry()
+            }
         }
         return jarPath
     }
@@ -156,6 +170,89 @@ class PluginServiceTest {
             assertTrue(
                 result[0].loaded,
                 "Plugin should be reported as loaded when its auto-config beans exist in context"
+            )
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `listPlugins returns loaded=true when a declared browser resolver is discovered`() {
+        val dir = createTempPluginDir()
+        try {
+            createPluginJar(
+                dir, "browser4-browser-testresolver-1.0.0.jar",
+                name = "browser4-browser-testresolver",
+                autoConfigurationClasses = emptyList(),
+                serviceProviders = mapOf(
+                    browserBinaryResolverService to listOf(
+                        "ai.platon.pulsar.protocol.browser.resolver.DefaultChromiumBinaryResolver"
+                    )
+                )
+            )
+
+            val service = PluginService(mockAppContext(), dir)
+            val result = service.listPlugins()
+
+            assertEquals(1, result.size)
+            assertTrue(
+                result[0].loaded,
+                "Resolver plugins have no Spring beans or tool domain; the discovered resolver must mark them loaded"
+            )
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `listPlugins returns loaded=true when a declared interaction humanizer is installed`() {
+        val installed = BrowserBehavior.installedHumanizers().firstOrNull()
+        assumeTrue(installed != null, "no InteractionHumanizer implementation on the test classpath")
+
+        val dir = createTempPluginDir()
+        try {
+            createPluginJar(
+                dir, "browser4-behavior-testhumanizer-1.0.0.jar",
+                name = "browser4-behavior-testhumanizer",
+                autoConfigurationClasses = emptyList(),
+                serviceProviders = mapOf(
+                    interactionHumanizerService to listOf(installed!!.javaClass.name)
+                )
+            )
+
+            val service = PluginService(mockAppContext(), dir)
+            val result = service.listPlugins()
+
+            assertEquals(1, result.size)
+            assertTrue(
+                result[0].loaded,
+                "A plugin whose humanizer provider is installed must report loaded=true"
+            )
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `listPlugins keeps loaded=false when the declared resolver is not discovered`() {
+        val dir = createTempPluginDir()
+        try {
+            createPluginJar(
+                dir, "browser4-browser-missing-1.0.0.jar",
+                name = "browser4-browser-missing",
+                autoConfigurationClasses = emptyList(),
+                serviceProviders = mapOf(
+                    browserBinaryResolverService to listOf("com.example.NotDiscoveredResolver")
+                )
+            )
+
+            val service = PluginService(mockAppContext(), dir)
+            val result = service.listPlugins()
+
+            assertEquals(1, result.size)
+            assertFalse(
+                result[0].loaded,
+                "A declared resolver absent from the registry must not mark the plugin loaded"
             )
         } finally {
             dir.toFile().deleteRecursively()

@@ -1,5 +1,6 @@
 package ai.platon.pulsar.agentic.tools.advanced.crawl
 
+import ai.platon.browser4.common.B4Constants.PAGE_STATUS_UNKNOWN
 import ai.platon.pulsar.common.ResourceStatus
 import ai.platon.pulsar.common.serialize.json.pulsarObjectMapper
 import ai.platon.pulsar.persist.metadata.ProtocolStatusCodes
@@ -190,5 +191,68 @@ class ScrapeResponseTest {
 
         assertNull(response.finishTime, "finishTime is not set by refresh(); it is set by complete()")
         assertTrue(response.isDone)
+    }
+
+    // -----------------------------------------------------------------
+    // Terminal transitions are one-way (reaper / worker race)
+    // -----------------------------------------------------------------
+
+    @Test
+    fun `a late non-terminal refresh does not resurrect a reaped task`() {
+        val response = ScrapeResponse(id = "t-reaped", statusCode = ResourceStatus.SC_CREATED)
+        // The stale-task reaper declared a timeout while the worker was still unwinding.
+        response.failed(ResourceStatus.SC_REQUEST_TIMEOUT, 408)
+        assertTrue(response.isDone)
+
+        // The worker's retry branch publishes a non-terminal status right after that.
+        response.refresh(ResourceStatus.SC_ACCEPTED, 408, false)
+
+        assertTrue(
+            response.isDone,
+            "a terminal task must not become pending again, otherwise clients see true -> false"
+        )
+    }
+
+    @Test
+    fun `refresh keeps a task pending while it is not terminal yet`() {
+        val response = ScrapeResponse(id = "t-pending", statusCode = ResourceStatus.SC_CREATED)
+
+        response.refresh(ResourceStatus.SC_ACCEPTED, 408, false)
+
+        assertFalse(response.isDone, "a normal refresh must leave a pending task pending")
+        assertEquals(ResourceStatus.SC_ACCEPTED, response.statusCode)
+    }
+
+    @Test
+    fun `touch reports activity without changing status or pickup`() {
+        val response = ScrapeResponse(id = "t-touch", statusCode = ResourceStatus.SC_CREATED)
+        response.lastModifiedTime = Instant.now().minusSeconds(200)
+
+        response.touch()
+
+        assertNotNull(response.lastModifiedTime)
+        assertTrue(
+            response.lastModifiedTime!!.isAfter(Instant.now().minusSeconds(5)),
+            "touch must refresh the activity timestamp: ${response.lastModifiedTime}"
+        )
+        assertFalse(response.isDone)
+        assertEquals(ResourceStatus.SC_CREATED, response.statusCode)
+        assertNull(response.startedTime, "touch is not a pickup and must not stamp startedTime")
+    }
+
+    @Test
+    fun `failedToSubmit makes the task terminal and keeps the page status unknown`() {
+        val response = ScrapeResponse(id = "t-submit", statusCode = ResourceStatus.SC_CREATED)
+
+        response.failedToSubmit(IllegalStateException("session is closed"))
+
+        assertTrue(response.isDone, "a task that never reached the session must not stay queued")
+        assertEquals(ResourceStatus.SC_INTERNAL_SERVER_ERROR, response.statusCode)
+        assertEquals(PAGE_STATUS_UNKNOWN, response.pageStatusCode, "the page was never loaded")
+        assertNotNull(response.finishTime)
+        assertTrue(
+            response.message?.contains("session is closed") == true,
+            "the real cause must reach the caller: ${response.message}"
+        )
     }
 }

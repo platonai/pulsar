@@ -1,8 +1,5 @@
 package ai.platon.pulsar.agentic.inference.chat
 
-import ai.platon.pulsar.agentic.memory.AgentEventLog
-import ai.platon.pulsar.agentic.memory.AgentMemorySink
-import ai.platon.pulsar.agentic.memory.EventBuffer
 import ai.platon.pulsar.agentic.memory.RoundTimed
 import ai.platon.pulsar.agentic.memory.toJson
 import ai.platon.pulsar.agentic.memory.toMemoryEvent
@@ -203,21 +200,5 @@ class RoundTimingTest {
         assertEquals(640, typed.outTokens)
         assertEquals(51_200, typed.cachedInTokens)
         assertEquals(1_590, typed.totalMs)
-    }
-
-    @Test
-    @DisplayName("AgentMemorySink.roundTimed appends a readable round_timing event")
-    fun sinkPersistsRoundTiming(@TempDir tmp: Path) = runBlocking {
-        val log = AgentEventLog(tmp)
-        val sink = AgentMemorySink(log, EventBuffer(64), enabled = true)
-
-        sink.taskStarted("task-9", "agent-9", "do something", "cli-agent")
-        sink.roundTimed("task-9", "agent-9", round = 1, calls = 3, modelMs = 500, toolsMs = 120, callbacksMs = 30)
-
-        val events = log.readTask("agent-9", "task-9")
-        val timing = events.filterIsInstance<RoundTimed>().singleOrNull()
-        assertNotNull(timing, "expected one round_timing event, got: ${events.map { it::class.simpleName }}")
-        assertEquals(3, timing!!.calls)
-        assertEquals(650, timing.totalMs)
     }
 }

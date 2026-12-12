@@ -206,9 +206,13 @@ when resolving a locally loaded (unpacked) extension id, so Chrome's dev-mode id
 used to open an Edge connect page. If the requested browser is not installed, the CLI
 says so and prints the URL to open by hand (for example `⚠ Could not launch Microsoft Edge — open this URL in Microsoft Edge to authorize the connection: chrome-extension://<id>/connect.html?mcpRelayUrl=...`).
 
-A bare `attach --extension` (no channel) deliberately uses Chrome first, then Edge, then
-the OS default browser — nothing was requested, so the extension that answers decides.
-The channel recorded for the session is then the **actual** family, not a guess.
+A bare `attach --extension` (no channel) picks the family whose **profile actually holds
+the Browser4 Extension** (a browser the user is running right now wins, then Chrome, then
+Edge), and only falls back to Chrome → Edge → the OS default browser when no profile shows
+the extension. Nothing was requested, so the extension that answers still decides, and the
+channel recorded for the session is the **actual** family, not a guess. When the attach
+times out, the error names the browsers that do have the extension and the exact command to
+re-run (`attach --extension msedge`) instead of implying the extension is not installed.
 
 **Session listings also show the real browser:**
 
@@ -229,43 +233,14 @@ Then verify the connection shows the browser you expect (use `browser4-cli list`
 
 ## Patterns
 
-### 0. Discover a Browser — start with `discover`, fall back to `attach --list`
+### 0. Discover a browser — `discover`, or the raw `attach --list` scan
 
-`browser4-cli discover` is the one-shot entry point: every CDP-ready browser (with `PROFILE`, an `AUTH` tier, and the `SESSION`(s) already bound to its port), every browser-family inventory (debug port + extension status), every managed session (health + last URL), and a **two-dimension recommendation**. Client-side sections work with no backend and return in seconds; the managed-sessions section is bounded to 3 s (`BROWSER4_CLI_DISCOVER_SESSIONS_TIMEOUT_SECS`, 1–30), and the command never starts or restarts a backend.
-
-```bash
-browser4-cli discover
-#   == CDP-ready browsers ==
-#     PORT  FAMILY  PAGES  PROFILE            AUTH  SESSION  ATTACH-VIA
-#     9222  chrome  3      dedicated (custom)  🟢 ok  ego      attach --cdp 9222
-#   ... (browser inventory + managed sessions + recommendation) ...
-```
-
-The **SESSION** column lists the CLI session(s) already bound to that port. Re-attach that
-name (`-s ego attach --cdp 9222`) rather than creating a second session for the same browser —
-see *One browser, one name* under [How It Works](#how-it-works).
-
-For only the raw CDP scan, use `attach --list` — the client-side probe that `discover` calls internally:
-
-```bash
-browser4-cli attach --list
-#   PORT   BROWSER  PAGES  CDP IDENTITY              PROFILE
-#   9222   chrome   3      Chrome/141.0.7390.55      /home/me/.config/google-chrome-debug
-# Attach: browser4-cli attach --cdp <port>   or   browser4-cli -s <name> attach --cdp <port>
-```
-
-The scan reads every `chrome`/`chromium`/`msedge`/`ego` process command line for
-`--remote-debugging-port` (and, for `--remote-debugging-port=0`, the port published in
-`<user-data-dir>/DevToolsActivePort`), then probes each distinct port so a stale flag cannot look
-usable. `--json` reports the same rows under `browsers` (`port`, `endpoint`, `family`, `reachable`,
-`browser`, `page_targets`, `user_data_dir`). `--list` is client-side only — it never starts the
-backend, creates a session, or attaches — and cannot be combined with `--cdp`, `--endpoint` or
-`--extension`; combining them is refused rather than silently ignoring the transport flag.
-
-A browser that is **not** listed was started without the flag. Restart it with
-`--remote-debugging-port=<port>` (Chrome refuses the flag on its default profile, so add a separate
-`--user-data-dir`), and remember that a `--cdp` browser therefore has its own profile — use
-`attach --extension` when you need your everyday logins.
+`browser4-cli discover` is the one-shot entry point (CDP-ready browsers, family inventory,
+managed sessions, recommendation); `browser4-cli attach --list` is the raw client-side CDP
+scan it calls internally. Run `discover` before a task to reuse an existing browser instead of
+launching one. Columns (`PROFILE`, `AUTH`, `SESSION`), flags (`--for-host`, `--no-urls`,
+`--refresh`, `--no-recommend`, `--json`) and the JSON shape:
+[discover.md](discover.md).
 
 ### 1. Attach by Channel Name (Simplest)
 
@@ -309,6 +284,23 @@ Also accepts WebSocket URLs (`ws://localhost:9222/devtools/...`), bare ports (`-
 > over that socket (pages are discovered with `Target.getTargets`), which is what Chrome's built-in
 > remote debugging publishes. A *page-level* socket (`ws://…/devtools/page/<id>`) carries a single
 > tab and is treated as a host:port hint: page targets are resolved there over `GET /json`.
+>
+> **A provider socket under a nonstandard path needs `--cdp-format browser`.** The classification
+> above is a path heuristic: a hosted provider exposes its browser-level socket under its own route,
+> e.g. `wss://provider.example.com/browser-run?token=…`, which has no `/devtools/browser` segment.
+> Classified by path it would be reduced to `https://provider.example.com` and probed over `GET
+> /json`, so the attach times out with `ENDPOINT_UNREACHABLE` even though the socket is fine. State
+> the answer instead of leaving it to the path:
+>
+> ```bash
+> browser4-cli attach --cdp 'wss://provider.example.com/browser-run?token=…' --cdp-format browser
+> ```
+>
+> `--cdp-format` accepts `auto` (default; infer from the path), `browser` (drive the WebSocket as a
+> browser-level socket — path and query credential preserved) and `page` (reduce it to host:port and
+> discover pages over `GET /json`, which is what a page-level socket needs). It applies to a `ws://`
+> / `wss://` `--cdp` value only; a channel name, an `http(s)://` endpoint and a bare port are already
+> unambiguous. A `wss://` endpoint's HTTP fallback is `https://`, never `http://`.
 
 ### 3. Attach to a Remote Browser4 Server
 

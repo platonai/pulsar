@@ -855,6 +855,7 @@ function Get-SkipReason {
     foreach ($need in $needs) {
         switch -Regex ($need) {
             '^windows$' { if (-not $Environment.IsWindows) { return 'needs Windows' } }
+            '^posix$' { if ($Environment.IsWindows) { return 'needs POSIX' } }
             '^sandbox$' { if ($Environment.LiveBackend -eq 'off') { return 'needs an active sandbox backend (live: off)' } }
             '^backend:off$' { if ($Environment.LiveBackend -ne 'off') { return "needs -Dbrowser4.agent.sandbox=off (live: $($Environment.LiveBackend))" } }
             '^backend:(.+)$' {

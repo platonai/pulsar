@@ -12,6 +12,13 @@ import ai.platon.pulsar.agentic.tools.advanced.crawl.PageVisitRequest
 import ai.platon.browser4.common.B4Constants.DEFAULT_SESSION_ID
 import ai.platon.pulsar.common.ResourceStatus
 import ai.platon.pulsar.common.serialize.json.pulsarObjectMapper
+import ai.platon.pulsar.agentic.tools.AnswerAttempt
+import ai.platon.pulsar.agentic.tools.AnswerSource
+import ai.platon.pulsar.agentic.tools.AnswerStatus
+import ai.platon.pulsar.agentic.tools.PendingQuestion
+import ai.platon.pulsar.agentic.tools.QuestionState
+import ai.platon.pulsar.agentic.tools.UserQuestionResult
+import ai.platon.pulsar.rest.api.entities.CommandAnswerRequest
 import ai.platon.pulsar.rest.api.entities.CommandGoalRequest
 import ai.platon.pulsar.rest.api.entities.CommandFileContent
 import ai.platon.pulsar.rest.api.entities.CommandFileListing
@@ -505,6 +512,90 @@ class CommandControllerTest {
         val blank = controller.postInput("agent-1", CommandInputRequest("   "))
         assertEquals(HttpStatus.BAD_REQUEST, blank.statusCode)
         assertEquals(false, assertNotNull(blank.body).accepted)
+    }
+
+    // ---- answering a `system.askUser` question ------------------------------
+
+    @Test
+    @DisplayName("an answer is delivered only to the matching live question")
+    fun answerIsDeliveredOnlyToTheMatchingQuestion() {
+        val pending = PendingQuestion(
+            questionId = "q-1",
+            question = "Which city?",
+            options = listOf("Paris", "Shanghai"),
+            allowFreeText = false,
+            askedAt = Instant.now(),
+            expiresAt = null,
+        )
+        val status = CommandStatus(
+            id = "agent-1",
+            statusCode = ResourceStatus.SC_PROCESSING,
+            processState = "in_progress",
+        )
+        status.pendingQuestion = pending
+        whenever(executor.getStatus(DEFAULT_SESSION_ID, "agent-1")).thenReturn(status)
+        whenever(executor.answerQuestion("agent-1", "q-1", "Paris", AnswerSource.WEB))
+            .thenReturn(
+                AnswerAttempt(
+                    AnswerStatus.ANSWERED,
+                    pending,
+                    UserQuestionResult("q-1", QuestionState.ANSWERED, "Paris"),
+                )
+            )
+        // A question that was answered or expired while the operator typed: the runner no
+        // longer has a queue, so the answer cannot be delivered.
+        whenever(executor.answerQuestion("agent-1", "q-old", "Paris", AnswerSource.WEB))
+            .thenReturn(AnswerAttempt(AnswerStatus.NO_PENDING))
+
+        val answered = controller.postAnswer(
+            "agent-1",
+            CommandAnswerRequest(questionId = "q-1", text = "Paris", source = "web"),
+        )
+        assertEquals(HttpStatus.OK, answered.statusCode)
+        val body = assertNotNull(answered.body)
+        assertTrue(body.answered)
+        assertEquals("q-1", body.questionId)
+
+        val stale = controller.postAnswer(
+            "agent-1",
+            CommandAnswerRequest(questionId = "q-old", text = "Paris", source = "cli"),
+        )
+        assertEquals(HttpStatus.CONFLICT, stale.statusCode)
+        assertEquals(false, assertNotNull(stale.body).answered)
+
+        // Blank text never reaches the queue, even when a question is live.
+        val blank = controller.postAnswer("agent-1", CommandAnswerRequest(questionId = "q-1", text = "   "))
+        assertEquals(HttpStatus.BAD_REQUEST, blank.statusCode)
+
+        // An id this backend has never seen is a 404, not a silent no-op.
+        whenever(executor.getStatus(DEFAULT_SESSION_ID, "nope")).thenReturn(null)
+        val unknown = controller.postAnswer("nope", CommandAnswerRequest(text = "Paris"))
+        assertEquals(HttpStatus.NOT_FOUND, unknown.statusCode)
+    }
+
+    @Test
+    @DisplayName("a question id that names another question is refused")
+    fun answerToAnotherQuestionIsRefused() {
+        val pending = PendingQuestion(questionId = "q-2", question = "Which city?")
+        val status = CommandStatus(
+            id = "agent-1",
+            statusCode = ResourceStatus.SC_PROCESSING,
+            processState = "in_progress",
+        )
+        status.pendingQuestion = pending
+        whenever(executor.getStatus(DEFAULT_SESSION_ID, "agent-1")).thenReturn(status)
+        whenever(executor.answerQuestion("agent-1", "q-1", "Paris", AnswerSource.WEB))
+            .thenReturn(AnswerAttempt(AnswerStatus.QUESTION_MISMATCH, pending))
+
+        val response = controller.postAnswer(
+            "agent-1",
+            CommandAnswerRequest(questionId = "q-1", text = "Paris"),
+        )
+
+        assertEquals(HttpStatus.CONFLICT, response.statusCode)
+        val body = assertNotNull(response.body)
+        assertEquals(false, body.answered)
+        assertEquals("q-2", body.questionId)
     }
 
     // ---- the goal of a task (goal mode, `/goal`) ---------------------------

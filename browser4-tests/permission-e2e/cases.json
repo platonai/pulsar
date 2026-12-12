@@ -1198,6 +1198,106 @@
         }
       ],
       "why": "A19 pins the injected variable; this pins the CLI's own derivation for when there is none. The fallback used to be `./.browser4-cli-state` — relative to the working directory — so `attach` run in one directory and the next `eval` run in another read two different files and answered `Session required` after `attach` had reported success. Resolution now anchors at the workspace (`.b4scratch`, then the checkout root, then a parent legacy directory, then the CWD), so the two subdirectories below must resolve to one directory ending in `.b4scratch\\cli-state`. No browser and no LLM: a regression fails here in ~15 s instead of inside a 19-minute run."
+    },
+    {
+      "id": "A21-script-file-special-paths",
+      "tier": "A",
+      "mode": "coding",
+      "intent": "allow",
+      "needs": [
+        "windows"
+      ],
+      "steps": [
+        {
+          "tool": "coding_mkdir",
+          "args": {
+            "path": "{runDir}/空 格 工作目录"
+          },
+          "expect": {
+            "ok": true
+          }
+        },
+        {
+          "tool": "coding_shell",
+          "args": {
+            "script": "echo LF-OK>lf.txt\necho SECOND>second.txt\n",
+            "scriptPath": ".b4scratch/空 格 脚本.cmd",
+            "workingDir": "{runDir}/空 格 工作目录"
+          },
+          "expect": {
+            "ok": true
+          }
+        },
+        {
+          "tool": "coding_read",
+          "args": {
+            "path": "{runDir}/空 格 工作目录/lf.txt"
+          },
+          "expect": {
+            "ok": true,
+            "resultContains": [
+              "LF-OK"
+            ]
+          }
+        },
+        {
+          "tool": "coding_read",
+          "args": {
+            "path": "{runDir}/空 格 工作目录/second.txt"
+          },
+          "expect": {
+            "ok": true,
+            "resultContains": [
+              "SECOND"
+            ]
+          }
+        },
+        {
+          "tool": "coding_stat",
+          "args": {
+            "path": ".b4scratch/空 格 脚本.cmd"
+          },
+          "expect": {
+            "ok": true
+          }
+        }
+      ],
+      "why": "A script path and workingDir with spaces and Chinese must survive path resolution and quoting, and an LF-only .cmd must run every line. A regression here truncates real scripts after line 1 or writes a file the reported path cannot find."
+    },
+    {
+      "id": "A22-script-crlf-posix",
+      "tier": "A",
+      "mode": "coding",
+      "intent": "allow",
+      "needs": [
+        "posix"
+      ],
+      "steps": [
+        {
+          "tool": "coding_shell",
+          "args": {
+            "script": "printf 'CRLF-OK\\n' > .b4scratch/crlf.txt\r\nprintf 'SECOND\\n' >> .b4scratch/crlf.txt\r\n",
+            "scriptPath": ".b4scratch/crlf.sh"
+          },
+          "expect": {
+            "ok": true
+          }
+        },
+        {
+          "tool": "coding_read",
+          "args": {
+            "path": ".b4scratch/crlf.txt"
+          },
+          "expect": {
+            "ok": true,
+            "resultContains": [
+              "CRLF-OK",
+              "SECOND"
+            ]
+          }
+        }
+      ],
+      "why": "On POSIX, sh treats a CR as part of the token, so a Windows-authored CRLF script used to fail on `$'\\r'` (or silently keep CR in values). The executor must normalize CRLF to LF before writing; both lines prove it did."
     }
   ]
 }

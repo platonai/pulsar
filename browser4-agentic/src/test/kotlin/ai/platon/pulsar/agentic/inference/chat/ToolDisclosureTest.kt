@@ -217,7 +217,7 @@ class ToolDisclosureTest {
     @Test
     @DisplayName("closestToolNames prefers a prefix match over edit distance")
     fun closestToolNamesPrefersPrefix() {
-        val candidates = listOf("coding_shell", "coding_runCode", "coding_read", "coding_append")
+        val candidates = listOf("coding_shell", "coding_runCode", "coding_read", "coding_editLines")
 
         val suggestions = closestToolNames("coding_run", candidates)
 

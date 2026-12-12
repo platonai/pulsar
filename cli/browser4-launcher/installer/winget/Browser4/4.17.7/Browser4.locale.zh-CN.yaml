@@ -1,0 +1,12 @@
+PackageIdentifier: PlatonAI.Browser4
+PackageVersion: 4.17.7
+PackageLocale: zh-CN
+ManifestType: locale
+ManifestVersion: 1.5.0
+
+PackageName: Browser4
+ShortDescription: Browser4 浏览器自动化与 AI Agent 托盘启动器
+Description: |
+  Browser4 是浏览器自动化平台，内置 AI Agent。双击托盘图标即可启动
+  后端并在浏览器里打开 agent.html。后端进程与托盘进程独立，关闭托盘
+  不会杀掉正在运行的 Agent。

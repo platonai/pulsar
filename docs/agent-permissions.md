@@ -39,6 +39,11 @@
 拒绝**不会**让任务失败：一次被拒的步骤只是该步骤失败，终态仍由 `system.taskComplete` 决定
 （`PermissionAudit` 的 KDoc 与加固计划 §8 决策 1 同口径）。
 
+`system.askUser` 的答案**不是授权**：它只作为普通 tool result（`answered: <text>`）回灌模型，
+不经过 `Authorizer`、不签发 capability、也不写进 `operatorGrants`。需要放宽权限仍只能走
+`coding.requestAccess` + `/approve`；把"回答一个问题"和"批准一次访问"混为一谈，会让一次
+普通问答变成静默提权。
+
 ---
 
 ## 2. 对象模型
@@ -69,6 +74,10 @@
 | 项目构建 `mvnBuild` / `verify` / `validate` | ✗ | ✓ | ✓ | ✓ |
 | 改工作区文件 | ✗ | ✗ | ✓ | ✓ |
 | shell / `runCode` | ✗ | ✗ | ✗ | ✓ |
+
+`coding.shell` 的后台会话控制（`shellKill`、`shellWait`）同属 `EXEC`：没有 `shell` 就没有它们要作用的会话，
+所以四个预设里可见性与 `shell` 完全一致；两者的静态效果声明是空集（`NONE`）——只终止/等待本执行器已启动的进程，
+不触盘、不新增进程。`shellOutput`/`shellStatus`/`shellList` 同样是 `EXEC`（会话簿记，`NONE`）。
 
 两个容易误解的点：
 

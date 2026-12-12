@@ -269,6 +269,43 @@ class SkillControllerTest {
     }
 
     @Test
+    @DisplayName("getDraft returns 200 with the draft content when found")
+    fun testGetDraftReturns200WhenFound() {
+        val service = Mockito.mock(SkillService::class.java)
+        val draft = SkillService.DraftDetail(
+            id = "refactor-auth",
+            skillId = "refactor-auth",
+            generatedAt = 1732456789012L,
+            sourceTaskId = "task-1",
+            version = "1.0.0",
+            description = "Refactored auth flow",
+            registered = false,
+            skillMd = "# refactor-auth\n\nAuto-generated draft.",
+        )
+        Mockito.`when`(service.getDraft("refactor-auth")).thenReturn(draft)
+        val controller = SkillController(service)
+
+        val response = controller.getDraft("refactor-auth")
+
+        assertEquals(HttpStatus.OK, response.statusCode)
+        assertEquals("refactor-auth", response.body?.skillId)
+        assertTrue(response.body?.skillMd?.contains("Auto-generated draft.") == true)
+        Mockito.verify(service).getDraft("refactor-auth")
+    }
+
+    @Test
+    @DisplayName("getDraft returns 404 when the draft does not exist")
+    fun testGetDraftReturns404WhenNotFound() {
+        val service = Mockito.mock(SkillService::class.java)
+        Mockito.`when`(service.getDraft("missing")).thenReturn(null)
+        val controller = SkillController(service)
+
+        val response = controller.getDraft("missing")
+
+        assertEquals(HttpStatus.NOT_FOUND, response.statusCode)
+    }
+
+    @Test
     @DisplayName("promoteDraft returns 200 and forwards to service on success")
     fun testPromoteDraftReturns200OnSuccess() {
         kotlinx.coroutines.runBlocking {

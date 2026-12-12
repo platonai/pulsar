@@ -3,6 +3,7 @@ package ai.platon.pulsar.swarm.service
 import ai.platon.pulsar.agentic.GenericAgenticSession
 import ai.platon.pulsar.agentic.tools.advanced.common.JsonlPersistence
 import ai.platon.pulsar.agentic.tools.advanced.crawl.ScrapeResponse
+import ai.platon.pulsar.agentic.tools.advanced.crawl.ScrapeRequest
 import ai.platon.pulsar.agentic.tools.advanced.crawl.SwarmSessionProvider
 import ai.platon.pulsar.common.ResourceStatus
 import ai.platon.pulsar.common.serialize.json.pulsarObjectMapper
@@ -10,6 +11,8 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.mockito.Mockito
+import org.mockito.invocation.InvocationOnMock
+import org.mockito.stubbing.Answer
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
@@ -113,11 +116,11 @@ class SwarmServicePersistenceTest {
     }
 
     // -----------------------------------------------------------------
-    // Status index is restored
+    // Status counts are derived from the restored cache
     // -----------------------------------------------------------------
 
     @Test
-    fun restoreFromDiskRebuildsStatusIndex(@TempDir tempDir: Path) {
+    fun restoreFromDiskRebuildsStatusCounts(@TempDir tempDir: Path) {
         val jsonlPath = tempDir.resolve("swarm-tasks.jsonl")
         val task1 = ScrapeResponse(id = "i1", statusCode = 201, pageStatusCode = 200)
             .apply { lastModifiedTime = null; startedTime = null; finishTime = null }
@@ -137,8 +140,8 @@ class SwarmServicePersistenceTest {
         invokeRestore(service, tempDir)
 
         // The queued task (201) becomes failed (GONE) during restore.
-        assertEquals(1, getStatusIndexCount(service, ResourceStatus.SC_GONE), "should have 1 task with status GONE")
-        assertEquals(2, getStatusIndexCount(service, 200), "should have 2 tasks with status 200")
+        assertEquals(1, service.count(ResourceStatus.SC_GONE), "should have 1 task with status GONE")
+        assertEquals(2, service.count(200), "should have 2 tasks with status 200")
     }
 
     // -----------------------------------------------------------------
@@ -167,6 +170,10 @@ class SwarmServicePersistenceTest {
         assertEquals(ResourceStatus.SC_GONE, processing.statusCode)
         assertTrue(done.isDone)
         assertEquals(200, done.statusCode, "Terminal tasks must not be touched")
+        // count() must reflect the transition: the removed status index was only
+        // written at creation, so the abort used to leave count(GONE) at 0.
+        assertEquals(2, service.count(ResourceStatus.SC_GONE))
+        assertEquals(1, service.count(200))
     }
 
     @Test
@@ -501,6 +508,51 @@ class SwarmServicePersistenceTest {
     }
 
     // -----------------------------------------------------------------
+    // Submission failures must not leave a queued task
+    // -----------------------------------------------------------------
+
+    @Test
+    fun `submit marks the task failed when the session rejects it`(@TempDir tempDir: Path) {
+        // A Mockito matcher would have to pass `null` for the non-null `UrlAware` parameter,
+        // which Kotlin rejects before Mockito sees the call; a default answer throws for the
+        // real hyperlink instead, and keeps the session id readable.
+        val session = Mockito.mock(
+            GenericAgenticSession::class.java,
+            Mockito.withSettings().defaultAnswer(Answer<Any?> { invocation: InvocationOnMock ->
+                when (invocation.method.name) {
+                    "getId", "id" -> 1L
+                    "submit" -> throw IllegalStateException("session is closed")
+                    else -> Mockito.RETURNS_DEFAULTS.answer(invocation)
+                }
+            })
+        )
+
+        val service = SwarmService(SwarmSessionProvider { session })
+        redirectPersistenceFile(service, tempDir)
+
+        val error = assertThrows(IllegalStateException::class.java) {
+            service.submit(ScrapeRequest("select 1"))
+        }
+        assertEquals("session is closed", error.message)
+
+        val task = service.responseCache.asMap().values.single()
+        assertTrue(task.isDone, "a task that never reached the session must not stay queued")
+        assertEquals(ResourceStatus.SC_INTERNAL_SERVER_ERROR, task.statusCode)
+        assertNotNull(task.finishTime)
+        assertTrue(
+            task.message?.contains("session is closed") == true,
+            "the real cause must reach the caller: ${task.message}"
+        )
+
+        // The failure is persisted too, so a restart does not resurrect it as queued.
+        val persisted = Files.readAllLines(tempDir.resolve("swarm-tasks.jsonl"))
+        assertTrue(
+            persisted.any { it.contains("\"id\":\"${task.id}\"") },
+            "the terminal record must be on disk: $persisted"
+        )
+    }
+
+    // -----------------------------------------------------------------
     // Helpers
     // -----------------------------------------------------------------
 
@@ -536,16 +588,5 @@ class SwarmServicePersistenceTest {
         val method = SwarmService::class.java.getDeclaredMethod("transitionStaleTasks")
         method.isAccessible = true
         method.invoke(service)
-    }
-
-    /** Reads the status index count via reflection. */
-    @Suppress("UNCHECKED_CAST")
-    private fun getStatusIndexCount(service: SwarmService, statusCode: Int): Int {
-        val indexField = SwarmService::class.java.getDeclaredField("responseStatusIndex")
-        indexField.isAccessible = true
-        val index = indexField.get(service)
-        // MultiValuedMap from Apache Commons Collections 4
-        val mm = index as org.apache.commons.collections4.MultiValuedMap<Int, String>
-        return mm[statusCode]?.size ?: 0
     }
 }

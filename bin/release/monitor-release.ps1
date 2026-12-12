@@ -968,6 +968,96 @@ function Sync-MainToHead {
 
 <#
 .SYNOPSIS
+    Read a pom's own <artifactId>/<version> from its project header.
+
+.DESCRIPTION
+    The header is everything after </parent> up to the first
+    name/description/packaging/... tag.  A <version> there is the pom's own
+    artifact version; <version> elements further down belong to dependencies,
+    plugins or properties and must not be mistaken for it.
+#>
+function Get-PomOwnVersionFacts {
+    param([string]$Content)
+
+    $afterParent = $Content
+    $parentMatch = [regex]::Match($Content, '(?s)<parent>.*?</parent>')
+    if ($parentMatch.Success) {
+        $afterParent = $Content.Substring($parentMatch.Index + $parentMatch.Length)
+    }
+    $header = [regex]::Split($afterParent,
+        '<(name|description|packaging|url|inceptionYear|organization|licenses|developers|contributors|properties|dependencies|dependencyManagement|build|profiles|modules|repositories|pluginRepositories|reporting|distributionManagement|scm|issueManagement|ciManagement|mailingLists)>')[0]
+
+    $artifactId = $null
+    $artifactIdMatch = [regex]::Match($header, '<artifactId>([^<]+)</artifactId>')
+    if ($artifactIdMatch.Success) { $artifactId = $artifactIdMatch.Groups[1].Value.Trim() }
+
+    $version = $null
+    $versionMatch = [regex]::Match($header, '<version>([^<]+)</version>')
+    if ($versionMatch.Success) { $version = $versionMatch.Groups[1].Value.Trim() }
+
+    [pscustomobject]@{ ArtifactId = $artifactId; Version = $version }
+}
+
+<#
+.SYNOPSIS
+    Pin a pom's own project <version> (the header one, after <parent>).
+
+.DESCRIPTION
+    Plugins under browser4-plugins/ keep their own artifact version while every
+    other version in the file follows the repo bump.
+#>
+function Set-PomOwnVersion {
+    param(
+        [string]$Content,
+        [string]$Version
+    )
+
+    $parentMatch = [regex]::Match($Content, '(?s)<parent>.*?</parent>')
+    $headerStart = if ($parentMatch.Success) { $parentMatch.Index + $parentMatch.Length } else { 0 }
+    $before = $Content.Substring(0, $headerStart)
+    $afterParent = $Content.Substring($headerStart)
+    $endMatch = [regex]::Match($afterParent,
+        '<(name|description|packaging|url|inceptionYear|organization|licenses|developers|contributors|properties|dependencies|dependencyManagement|build|profiles|modules|repositories|pluginRepositories|reporting|distributionManagement|scm|issueManagement|ciManagement|mailingLists)>')
+    $headerEnd = if ($endMatch.Success) { $endMatch.Index } else { $afterParent.Length }
+    $header = $afterParent.Substring(0, $headerEnd)
+    $rest = $afterParent.Substring($headerEnd)
+
+    $ownVersion = [regex]::Match($header, '<version>[^<]+</version>')
+    if (-not $ownVersion.Success) { return $Content }
+    $header = $header.Remove($ownVersion.Index, $ownVersion.Length).Insert($ownVersion.Index, '<version>' + $Version + '</version>')
+    return $before + $header + $rest
+}
+
+<#
+.SYNOPSIS
+    Pin a dependency (or dependencyManagement entry) on one artifact back to a
+    fixed version.
+
+.DESCRIPTION
+    Plugins under browser4-plugins/ own their artifact version: the version bump
+    rewrites the exact version string in every tracked pom, which would move the
+    pins that point at such a plugin too.  This restores those pins so an
+    unchanged plugin keeps shipping under its own version.
+#>
+function Restore-PomDependencyPin {
+    param(
+        [string]$Content,
+        [string]$ArtifactId,
+        [string]$Version
+    )
+
+    $artifactPattern = '<artifactId>' + [regex]::Escape($ArtifactId) + '</artifactId>'
+    return [regex]::Replace($Content, '(?s)<dependency>.*?</dependency>', {
+        param($m)
+        $block = $m.Value
+        if ($block -notmatch $artifactPattern) { return $block }
+        if ($block -notmatch '<version>([^<]+)</version>') { return $block }
+        return [regex]::Replace($block, '<version>[^<]+</version>', '<version>' + $Version + '</version>')
+    })
+}
+
+<#
+.SYNOPSIS
     After a successful release, bump the current version's patch and sync all
     version files, then commit and push the bump.
 
@@ -986,6 +1076,12 @@ function Sync-MainToHead {
 
     File set is discovered dynamically (all tracked pom.xml + the fixed CLI
     files), so newly added modules are covered automatically.
+
+    Plugins under browser4-plugins/ keep their own version: a plugin pom's
+    <parent> reference (and any pin on a core artifact) follows the repo
+    version, but the plugin's own <version> — and every pin that points at such
+    a plugin — keeps the plugin's version.  Only a change to the plugin code
+    itself moves that version.
 
 .NOTES
     Skips gracefully (warning, exit code unaffected) when:
@@ -1069,6 +1165,21 @@ function Invoke-PostReleaseVersionBump {
         }
     }
 
+    # ── Locked plugin versions ────────────────────────────────────────────
+    # A plugin under browser4-plugins/ that declares its own <version> ships on
+    # its own cadence: the version only moves when the plugin code changes.  The
+    # bump must therefore leave both the plugin pom's own version and every pin
+    # that points at it alone — a repo bump used to move all 17 plugins from
+    # 4.17.5 to 4.17.6 even though none of them had changed.
+    $lockedPluginVersions = @{}
+    foreach ($rel in $targets) {
+        if ($rel -notmatch '^browser4-plugins/[^/]+/pom\.xml$') { continue }
+        $text = Get-Content -LiteralPath (Join-Path $RepoRoot $rel) -Raw
+        if ($null -eq $text) { continue }
+        $facts = Get-PomOwnVersionFacts -Content $text
+        if ($facts.ArtifactId -and $facts.Version) { $lockedPluginVersions[$facts.ArtifactId] = $facts.Version }
+    }
+
     # ── Apply replacements ────────────────────────────────────────────────
     # Version-bearing strings differ per bump shape:
     #   SNAPSHOT:  pom <version>X.Y.Z-SNAPSHOT</version>, <tag>vX.Y.Z</tag>,     CLI "X.Y.Z"
@@ -1093,7 +1204,21 @@ function Invoke-PostReleaseVersionBump {
             # Replace the tag first ("vX.Y.Z…") so the version replacement
             # cannot corrupt it ("X.Y.Z" is a substring of "vX.Y.Z").
             if ($oldTag -ne $newTag) { $updated = $updated.Replace($oldTag, $newTag) }
-            if ($current -ne $nextVer) { $updated = $updated.Replace($current, $nextVer) }
+            if ($current -ne $nextVer) {
+                $updated = $updated.Replace($current, $nextVer)
+                $ownFacts = Get-PomOwnVersionFacts -Content $content
+                if ($ownFacts.ArtifactId -and $lockedPluginVersions.ContainsKey($ownFacts.ArtifactId)) {
+                    # Locked plugin pom: everything follows the repo version except
+                    # the plugin's own <version>, which only moves with its code.
+                    $pinnedVersion = $lockedPluginVersions[$ownFacts.ArtifactId]
+                    $updated = Set-PomOwnVersion -Content $updated -Version $pinnedVersion
+                    Write-Host "  [bump] kept the plugin version of ${rel}: $pinnedVersion" -ForegroundColor DarkGray
+                }
+                foreach ($artifact in $lockedPluginVersions.Keys) {
+                    $updated = Restore-PomDependencyPin -Content $updated `
+                        -ArtifactId $artifact -Version $lockedPluginVersions[$artifact]
+                }
+            }
         } else {
             # Cargo.toml / Cargo.lock / package.json carry the bare "X.Y.Z" (or "X.Y.Z-rc.N")
             if ($oldCli -ne $newCli) { $updated = $updated.Replace('"' + $oldCli + '"', '"' + $newCli + '"') }
@@ -1106,6 +1231,27 @@ function Invoke-PostReleaseVersionBump {
                 Write-Host "  [bump] updated: $rel" -ForegroundColor DarkGray
             } catch {
                 Write-Host "  [bump] WARN: could not write $rel : $($_.Exception.Message)" -ForegroundColor Yellow
+            }
+        }
+    }
+
+    # ── Winget manifest for the next stable release ───────────────────────
+    # trigger-release refuses to tag without it and release.yml's "Stamp
+    # winget installer hash" step fails ~30 minutes into the run, so derive it
+    # here from the release that just happened instead of leaving a
+    # hand-maintained copy (v4.17.1-v4.17.5 each needed one).  Prereleases
+    # ship no installer and are skipped by the script itself.
+    if ($newCli -notmatch '-') {
+        $wingetScript = Join-Path $RepoRoot 'bin/release/new-winget-manifest.ps1'
+        if (Test-Path -LiteralPath $wingetScript) {
+            & $wingetScript -Version $newCli -RepoRoot $RepoRoot | ForEach-Object {
+                Write-Host "  [bump] $_" -ForegroundColor DarkGray
+            }
+            if ($LASTEXITCODE -eq 0) {
+                $wingetRel = "cli/browser4-launcher/installer/winget/Browser4/$newCli"
+                if (Test-Path -LiteralPath (Join-Path $RepoRoot $wingetRel)) { $changed.Add($wingetRel) }
+            } else {
+                Write-Host "  [bump] WARN: could not materialize the v$newCli winget manifest — trigger-release will refuse to tag." -ForegroundColor Yellow
             }
         }
     }

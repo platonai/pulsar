@@ -669,6 +669,36 @@ class PulsarSessionManagerTest {
     }
 
     @Test
+    @DisplayName("a replaced unhealthy session keeps the browser channel it was created with")
+    fun replacementSessionKeepsTheChannelOfTheUnhealthySession() {
+        // A crawl addresses its fetch session by id only. Rebuilding the
+        // replacement from that request alone used to drop `channel`, so a moli
+        // session was silently replaced by a Chrome one — the crawl then ran on
+        // Chrome while the backend still reported the moli session as its fetch
+        // session.
+        val browser = Mockito.mock(Browser::class.java)
+        Mockito.`when`(browser.healthy()).thenReturn(CheckState(0), CheckState(-1))
+
+        val initialSession = mockAgenticSession(isActive = true, browser = browser)
+        val replacementSession = mockAgenticSession(isActive = true)
+        val createdSettings = mutableListOf<PulsarSettings>()
+        Mockito.doAnswer { invocation ->
+            createdSettings.add(invocation.getArgument(0))
+            if (createdSettings.size == 1) initialSession else replacementSession
+        }.`when`(agenticContext)
+            .createSession(Mockito.any(PulsarSettings::class.java) ?: PulsarSettings())
+
+        sessionManager.getOrCreateSession(mapOf("sessionId" to "team-channel", "channel" to "moli"))
+        sessionManager.getOrRecoverSession("team-channel")
+
+        assertEquals(2, createdSettings.size, "the unhealthy session should be replaced once")
+        assertEquals(
+            "moli", createdSettings.last().channel,
+            "the replacement must launch the same engine as the session it replaces"
+        )
+    }
+
+    @Test
     fun deleteSessionByDisplayNameResolvesToUuid() {
         val session = sessionManager.getOrCreateSession(mapOf("sessionId" to "team-delete-by-name"))
 

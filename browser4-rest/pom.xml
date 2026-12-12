@@ -14,7 +14,7 @@
     <parent>
         <groupId>ai.platon.pulsar</groupId>
         <artifactId>browser4</artifactId>
-        <version>4.17.5-SNAPSHOT</version>
+        <version>4.17.7-SNAPSHOT</version>
         <relativePath>../pom.xml</relativePath>
     </parent>
 
@@ -46,6 +46,14 @@
         <dependency>
             <groupId>ai.platon.pulsar</groupId>
             <artifactId>browser4-agentic</artifactId>
+        </dependency>
+        <!-- Test-only: the memory tools ship as a plugin, but the advertised tool
+             reference / contract matrix must still cover the `memory` domain. -->
+        <dependency>
+            <groupId>ai.platon.pulsar</groupId>
+            <artifactId>browser4-memory</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
         </dependency>
         <dependency>
             <groupId>ai.platon.pulsar</groupId>

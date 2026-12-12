@@ -106,8 +106,8 @@ the model's context. Prefer this whenever the item URLs are known up front.
 When each item needs a bespoke interaction (`goto` + `eval`), append immediately:
 
 ```text
-coding.append(path=".b4scratch/rows.csv", content="B0DY95T5HB,Chefman 0.7 cu ft,99.89\n")
-coding.append(path=".b4scratch/progress.txt", content="B0DY95T5HB\n")
+coding.write(path=".b4scratch/rows.csv", content="B0DY95T5HB,Chefman 0.7 cu ft,99.89\n", mode="append")
+coding.write(path=".b4scratch/progress.txt", content="B0DY95T5HB\n", mode="append")
 ```
 
 Write the header row once at the start; never rewrite the whole file per item.
@@ -214,7 +214,7 @@ cannot branch on an earlier step's output).
 | `snapshot -v 0` / `click` / `select` | drive the locale picker on the page (the durable fix) |
 | `set headers` | session-wide `Accept-Language` — a hint, not the locale fix |
 | `crawl --session <name>` | read the site in the profile whose locale you prepared |
-| `coding.append(path, content)` | persist a row/id as soon as you have it |
+| `coding.write(path, content, mode="append")` | persist a row/id as soon as you have it |
 | `coding.stat` / `coding.grep` | size/grep a large output without dumping it |
 | `<workspace>/.b4inputs/` | inputs the engine copied in for this task (read-only deliverables) |
 

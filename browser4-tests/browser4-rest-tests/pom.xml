@@ -15,7 +15,7 @@
     <parent>
         <groupId>ai.platon.pulsar</groupId>
         <artifactId>browser4</artifactId>
-        <version>4.17.5-SNAPSHOT</version>
+        <version>4.17.7-SNAPSHOT</version>
         <relativePath>../../pom.xml</relativePath>
     </parent>
 
@@ -59,7 +59,17 @@
         <dependency>
             <groupId>ai.platon.pulsar</groupId>
             <artifactId>browser4-swarm</artifactId>
-            <version>4.17.5-SNAPSHOT</version>
+            <version>4.17.6-SNAPSHOT</version>
+            <scope>test</scope>
+        </dependency>
+        <!-- The moli resolver is a ServiceLoader plugin: without this jar on the
+             test classpath, `browser.channel=moli` cannot be resolved and the
+             moli-channel regression (CrawlXSqlE2ETest, CommandXSqlTest, …) falls
+             back to the default channel. Plugins ship as separate jars, so the
+             test scope has to name it explicitly. -->
+        <dependency>
+            <groupId>ai.platon.pulsar</groupId>
+            <artifactId>browser4-browser-moli</artifactId>
             <scope>test</scope>
         </dependency>
         <dependency>

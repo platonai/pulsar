@@ -1066,6 +1066,8 @@ struct MockBrowser4State {
     next_chat_task_id: usize,
     /// Recorded `POST /api/commands/{id}/cancel` calls (agent cancel).
     agent_cancel_calls: Vec<String>,
+    /// Recorded `POST /api/commands/{id}/answer` calls: (task id, text, question id).
+    agent_answer_calls: Vec<(String, String, Option<String>)>,
     /// Recorded `POST /api/commands/{id}/input` steering messages: (task id, text).
     command_input_calls: Vec<(String, String)>,
     /// Session ids every `command_run` submission carried, in order — what
@@ -2683,6 +2685,47 @@ fn serve_mock_browser4_request(mut stream: TcpStream, state: Arc<Mutex<MockBrows
             let response = serde_json::json!({
                 "cancelled": true,
                 "message": format!("Task {task_id} cancelled."),
+            })
+            .to_string();
+            write_http_response(&mut stream, "200 OK", "application/json", &response);
+        }
+        // ---- agent answer REST endpoint (system.askUser) ----
+        _ if method == "POST"
+            && route.starts_with("/api/commands/")
+            && route.ends_with("/answer") =>
+        {
+            let Some(task_id) = route
+                .strip_prefix("/api/commands/")
+                .and_then(|rest| rest.strip_suffix("/answer"))
+            else {
+                write_http_response(&mut stream, "404 Not Found", "text/plain", "not found");
+                return;
+            };
+            let payload = serde_json::from_str::<serde_json::Value>(
+                String::from_utf8_lossy(&body).as_ref(),
+            )
+            .ok()
+            .unwrap_or(serde_json::Value::Null);
+            let text = payload
+                .get("text")
+                .and_then(|text| text.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let question_id = payload
+                .get("questionId")
+                .and_then(|value| value.as_str())
+                .map(str::to_string);
+            state
+                .lock()
+                .expect("mock Browser4 state mutex poisoned")
+                .agent_answer_calls
+                .push((task_id.to_string(), text, question_id.clone()));
+
+            let response = serde_json::json!({
+                "taskId": task_id,
+                "answered": true,
+                "questionId": question_id,
+                "reason": "answered",
             })
             .to_string();
             write_http_response(&mut stream, "200 OK", "application/json", &response);
@@ -6200,6 +6243,8 @@ fn tested_commands(include_batch_command: bool) -> HashSet<&'static str> {
         "config-delete",
         // test_mock_agent_cancel_command
         "agent-cancel",
+        // test_mock_agent_answer_command
+        "agent-answer",
         // test_mock_snapshot_diff_command
         "diff-snapshot",
         // test_mock_profiles_list_command
@@ -6220,6 +6265,10 @@ fn tested_commands(include_batch_command: bool) -> HashSet<&'static str> {
         "code-diff",
         "code-changes",
         "code-shell",
+        "code-shell-output",
+        "code-shell-status",
+        "code-shell-kill",
+        "code-shell-wait",
         "code-scaffold",
         "code-validate",
         "code-mvn",

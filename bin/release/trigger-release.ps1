@@ -221,7 +221,8 @@ function Test-ReleaseWingetManifest {
         $result.Ok = $false
         $result.Issues.Add(
             "No winget manifest for $Version ($relDir): missing $($missing -join ', '). " +
-            "Copy the previous version's directory there and update PackageVersion in all four files " +
+            "Run 'pwsh bin/release/new-winget-manifest.ps1 -Version $Version' (the version bump normally does this) " +
+            "or copy the previous version's directory there and update PackageVersion in all four files " +
             "plus InstallerUrl in Browser4.installer.yaml."
         )
         return $result
@@ -525,7 +526,7 @@ if ($wingetCheck.Required -and -not $wingetCheck.Ok) {
     if ($isDryRun) {
         Write-Warning "Dry run continues; a real release (-Apply) would abort here — release.yml cannot stamp a missing winget manifest."
     } else {
-        Write-Error "Refusing to tag v${version}: release.yml's 'Stamp winget installer hash' step would fail ~30 minutes in, after the tag and the npm publish. Add the manifest and re-run."
+        Write-Error "Refusing to tag v${version}: release.yml's 'Stamp winget installer hash' step would fail ~30 minutes in, after the tag and the npm publish. Run 'pwsh bin/release/new-winget-manifest.ps1 -Version $version' (the version bump normally does this), commit the result, and re-run."
         exit 1
     }
 } elseif ($wingetCheck.Required) {

@@ -327,12 +327,23 @@ open class XSQLHyperlink(
             response.message = result.error
         }
 
+        // A statement whose selectors matched nothing still returns a row, with every data
+        // column empty.  Reporting that as a successful task hides a whole batch of empty
+        // extractions behind statusCode 200, so the same rule the crawl applies decides this
+        // task's outcome: rows exist, but no field carries data.
+        val rows = result.rows
+        if (result.isSuccess && !rows.isNullOrEmpty() && !ScrapeAPIUtils.hasExtractedData(rows)) {
+            response.statusCode = ResourceStatus.SC_EXPECTATION_FAILED
+            response.message = "The X-SQL extracted no data: every field is empty for '${page.url}'."
+            logger.warn("X-SQL extracted no data: every field is empty | {}", page.url)
+        }
+
         // Always ensure resultSet is non-null before transitioning to a
         // terminal state.  A null resultSet combined with isDone=true creates
         // a race where the CLI fetches an empty resultSet for a "completed"
         // task.  By guaranteeing at least an empty list here, the CLI always
         // sees a consistent (empty or populated) resultSet.
-        response.resultSet = result.rows ?: emptyList()
+        response.resultSet = rows ?: emptyList()
         response.refresh(response.statusCode, page.protocolStatus.minorCode, false)
 
         return result.rows

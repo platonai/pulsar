@@ -14,7 +14,7 @@
     <parent>
         <groupId>ai.platon.pulsar</groupId>
         <artifactId>browser4</artifactId>
-        <version>4.17.5-SNAPSHOT</version>
+        <version>4.17.7-SNAPSHOT</version>
         <relativePath>../pom.xml</relativePath>
     </parent>
 
@@ -176,7 +176,9 @@
             <artifactId>snakeyaml</artifactId>
         </dependency>
 
-        <!-- Agent memory system: SQLite FTS derived index (memory-index.sqlite).
+        <!-- Host-provided runtime dependency of the browser4-memory plugin
+             (SQLite FTS derived index, memory-index.sqlite). The plugin declares it
+             `provided`; it stays here so every distribution classpath carries it.
              Version managed by browser4-dependencies BOM (sqlite-jdbc.version). -->
         <dependency>
             <groupId>org.xerial</groupId>

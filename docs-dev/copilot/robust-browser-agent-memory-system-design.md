@@ -1,7 +1,10 @@
 # RobustBrowserAgent 通用智能体记忆系统设计
 
 > 状态：实现中（M1 骨架 ✅ 已落地、M2 SQLite 检索 ✅ 已落地、M3 PEM 融合 ✅ 已落地，2026-08-24） · 范围：`browser4-agentic`（`RobustBrowserAgent` 及其执行引擎）
-> 实现位置：`browser4-agentic/src/main/kotlin/ai/platon/pulsar/agentic/memory/`（组件清单见 §4，接线点见 §14）
+> 实现位置（分层插件化，2026-12-09）：**契约与引擎侧逻辑**在 `browser4-agentic/src/main/kotlin/ai/platon/pulsar/agentic/memory/`
+> （`AgentMemory` 接口、事件 schema、查询/知识提供者/索引接口、`AgentMemorySink`、`MemoryRecallService`、`TaskScratchpad`、`MemoryProfile` 接口、`AgentMemoryProviders` SPI）；
+> **实现**在 `browser4-plugins/browser4-memory/`（L0 事件日志、SQLite FTS 索引、PEM 融合、外部 MCP 桥、`memory.*` 工具面、用户偏好存储）。
+> 引擎经 `AgentMemoryProviders` 解析后端，插件缺失时退化为 `NoopAgentMemory`（组件清单见 §4，接线点见 §14）。
 > 参考：**deepseek-harness 记忆系统**（`D:\workspace\ds-harness\deepseek-harness`）——
 > `packages/session/session-persistence-*`（持久化）、`packages/session-query/session-query*`（统一查询服务）、
 > `.agents/notes/archived/{feature/2026-07-10-session-query-service,architecture/2026-07-23-unified-session-query-service}.md`、
@@ -99,7 +102,8 @@ RobustBrowserAgent（两个引擎共用）
        memory.search / memory.read / memory.note / memory.forget
 ```
 
-新增组件（全部在 `browser4-agentic/.../agentic/memory/`，纯逻辑、可单测）：
+新增组件（分层：契约与引擎侧逻辑在 `browser4-agentic/.../agentic/memory/`，存储/索引/PEM/外部桥/工具面在
+`browser4-plugins/browser4-memory/`；纯逻辑、可单测）：
 
 | 组件 | 职责 | 对齐 DSH |
 |---|---|---|
@@ -344,12 +348,18 @@ interface MemoryKnowledgeProvider {
 | PEM 融合复杂度 | 接口薄（2 方法）+ PEM 本体零改动 + L0→L1 单向可重放 |
 | 索引对齐与取消 | 串行状态机 + 静止性保证（对齐 DSH） |
 
-## 14. 实现状态与文件清单（2026-08-24 落地）
+## 14. 实现状态与文件清单（2026-08-24 落地，2026-12-09 分层插件化）
 
 **M1（骨架）+ M2（SQLite 检索）+ M3（PEM 融合）已实现**，`browser4-agentic` 编译通过，
 新增 9 个测试类 25 个用例全绿，相关既有测试（RobustBrowserAgentTest / AgentToolManagerTest /
 ToolSpecificationTest / ExperienceToolExecutorTest / CompactionLedgerTest 等）无回归，
 `browser4-rest` 编译通过。
+
+**2026-12-09 分层插件化**：实现（L0 日志、SQLite 索引、PEM 融合、外部 MCP 桥、`memory.*` 工具、用户偏好存储）
+迁至 `browser4-plugins/browser4-memory`，`browser4-agentic` 只保留契约与引擎侧最小逻辑（`AgentMemory` 接口、
+`AgentMemorySink`、`MemoryRecallService`、`TaskScratchpad`、`MemoryProfile`、`AgentMemoryProviders` SPI +
+`NoopAgentMemory`）。插件随 bundle 的 `plugins/` 默认打包启用；native image 在 `native` profile 中静态编入。
+本表下文的路径按迁移前记录，阅读时以本节说明为准。
 
 | 文件（`browser4-agentic/.../agentic/memory/`） | 对应设计 |
 |---|---|

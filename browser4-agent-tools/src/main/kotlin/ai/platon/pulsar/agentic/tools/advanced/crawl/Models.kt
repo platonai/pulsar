@@ -62,6 +62,7 @@ data class ScrapeResponse(
      * every client (CLI, MCP tools, tests) and the docs read `isDone`.
      */
     @field:JsonInclude(JsonInclude.Include.ALWAYS)
+    @field:Volatile
     @get:JsonProperty("isDone")
     @set:JsonProperty("isDone")
     var isDone: Boolean = false,
@@ -89,6 +90,7 @@ data class ScrapeResponse(
     var startedTime: Instant? = null
 
     /** Set on every status change. */
+    @Volatile
     var lastModifiedTime: Instant? = null
 
     /** Set when the task reaches a terminal state (done or failed). */
@@ -157,7 +159,14 @@ data class ScrapeResponse(
 fun ScrapeResponse.refresh(isDone: Boolean = false) {
     val now = Instant.now()
     lastModifiedTime = now
-    this.isDone = isDone
+    // Terminal is a one-way transition: a stale-task reaper or a session-close
+    // abort may already have finished this task while the worker is still
+    // unwinding.  A later non-terminal refresh must not resurrect it, otherwise
+    // a client polling `isDone` sees true -> false -> true and the batch
+    // counters flap between pending and settled.
+    if (isDone || !this.isDone) {
+        this.isDone = isDone
+    }
     // Record the first time a worker touches this task.
     if (startedTime == null) {
         startedTime = now
@@ -171,10 +180,24 @@ fun ScrapeResponse.refresh(statusCode: Int, pageStatusCode: Int, isDone: Boolean
     lastModifiedTime = now
     this.statusCode = statusCode
     this.pageStatusCode = pageStatusCode
-    this.isDone = isDone
+    if (isDone || !this.isDone) {
+        this.isDone = isDone
+    }
     if (startedTime == null) {
         startedTime = now
     }
+}
+
+/**
+ * Refresh the activity timestamp without touching the status or emitting an event.
+ *
+ * A page waiting for a free engine slot is progressing, not hung, but the wait is
+ * reported by the fetch layer (see `FetchWaitListener`), not by a crawl event.
+ * The swarm stale-task reaper decides "hung" from `lastModifiedTime`, so the
+ * heartbeat has to land here.
+ * */
+fun ScrapeResponse.touch() {
+    lastModifiedTime = Instant.now()
 }
 
 fun ScrapeResponse.failed(statusCode: Int): ScrapeResponse {
@@ -203,6 +226,23 @@ fun ScrapeResponse.emitEvent(event: String) {
 fun ScrapeResponse.failed(statusCode: Int, pageStatusCode: Int): ScrapeResponse {
     refresh(statusCode, pageStatusCode, isDone = true)
     return this
+}
+
+/**
+ * Marks a task that could not be handed to the session as terminal.
+ *
+ * Submission happens after the task is cached and persisted, so an exception
+ * from `submit` used to leave the task queued with no worker — nothing would
+ * ever complete it and the HTTP 201 lied to the caller.  The page status stays
+ * untouched: the page was never loaded.
+ * */
+fun ScrapeResponse.failedToSubmit(e: Throwable) {
+    statusCode = ResourceStatus.SC_INTERNAL_SERVER_ERROR
+    message = "Failed to submit the task: ${e.message ?: e.javaClass.simpleName}"
+    isDone = true
+    val now = Instant.now()
+    lastModifiedTime = now
+    finishTime = now
 }
 
 fun ScrapeResponse.done() {

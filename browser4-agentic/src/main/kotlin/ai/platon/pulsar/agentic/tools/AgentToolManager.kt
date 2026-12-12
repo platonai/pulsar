@@ -86,6 +86,18 @@ class AgentToolManager constructor(
         private set
 
     /**
+     * The question queue of the current task (`system.askUser`), or `null` while no task is
+     * running.
+     *
+     * Built per task by [beginUserQuestions] and dropped by [resetUserQuestions]: the
+     * companion agent is shared, so a previous task's question must never be answerable by
+     * (or appear in) the next one.
+     */
+    @Volatile
+    var userQuestions: UserQuestions? = null
+        private set
+
+    /**
      * The most recently finished task's approval snapshot, or `null` before any task ends.
      *
      * [resetAccessPolicy] drops [accessApprovals], and without a snapshot a terminal
@@ -233,9 +245,22 @@ class AgentToolManager constructor(
         toolExecutionRecorder?.invoke(domain, method, resultText)
     }
 
-    /** Cancel all tracked CLI background jobs (agent close). */
+    /** Cancel all tracked CLI background jobs and stop the coding shell's sessions (agent close). */
     fun closeCliJobs() {
         b4CliExecutor.closeJobs()
+        closeCodingShell()
+    }
+
+    /**
+     * Stop the shell that is about to be replaced.
+     *
+     * A coding shell owns background sessions (dev servers, watchers, long tests); dropping the
+     * reference without closing it left those processes and their spools running with no way to
+     * address them (spec FR-10). A failure to close is logged and never blocks the replacement.
+     */
+    private fun closeCodingShell() {
+        runCatching { codingShell.close() }
+            .onFailure { logger.warn("cannot close the previous coding shell: {}", it.message) }
     }
 
     init {
@@ -576,6 +601,9 @@ class AgentToolManager constructor(
     fun rebindWorkspace(root: Path, explicit: Boolean = false) {
         workspaceRoot = root
         workspaceExplicit = explicit
+        // Sessions of the previous shell were started in the previous workspace; they cannot be
+        // addressed after the swap, so they are stopped instead of orphaned.
+        closeCodingShell()
         codingShell = buildCodingShell(root)
         codingFs = buildCodingFs(root)
         codingTarget = buildCodingTarget(root)
@@ -630,6 +658,31 @@ class AgentToolManager constructor(
         codingShell = buildCodingShell(workspaceRoot)
         codingFs = buildCodingFs(workspaceRoot)
         codingTarget = buildCodingTarget(workspaceRoot)
+    }
+
+    /**
+     * Create the question queue for the task that is starting.
+     *
+     * The queue is task-scoped for the same reason as [accessApprovals]: the companion agent
+     * outlives the task, and an answer must never reach a question from a previous run.
+     *
+     * @param taskId the task the queue belongs to
+     */
+    fun beginUserQuestions(taskId: String): UserQuestions {
+        val questions = UserQuestions(taskId)
+        userQuestions = questions
+        return questions
+    }
+
+    /**
+     * Drop the task's question queue after it ends, cancelling any question still waiting.
+     *
+     * The cancellation resumes `system.askUser` with `not answered: task cancelled`, so a
+     * cancelled task never leaves the tool loop parked on a question nobody will answer.
+     */
+    fun resetUserQuestions() {
+        userQuestions?.expirePending(UserQuestions.REASON_TASK_CANCELLED)
+        userQuestions = null
     }
 
     /**
