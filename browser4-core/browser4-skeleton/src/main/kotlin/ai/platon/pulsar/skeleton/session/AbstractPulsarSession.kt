@@ -946,7 +946,9 @@ abstract class AbstractPulsarSession(
             .select(selector) { parseNormalizedLink(it, !opts.noNorm, opts.ignoreUrlQuery) }
             .mapNotNullTo(mutableSetOf()) { it }
             .take(opts.topLinks)
-            .map { ListenableHyperlink("$it $itemOpts", "") }
+            // The load options travel as a field, not as text appended to the url: the url parser
+            // would treat a '#' in a selector as a fragment and drop the option with the rest.
+            .map { ListenableHyperlink(it, "", args = itemOpts.toString()) }
             .onEach { link -> itemOpts.rawEvent?.let { link.eventHandlers = it } }
 
         submitAll(outLinks)

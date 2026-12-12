@@ -1,6 +1,7 @@
 package ai.platon.pulsar.rest.api.service.crawl
 
 import ai.platon.browser4.common.B4Constants.BROWSER_CHANNEL
+import ai.platon.pulsar.agentic.tools.advanced.crawl.common.ScrapeAPIUtils
 import ai.platon.pulsar.common.urls.URLUtils
 import ai.platon.pulsar.dom.FeaturedDocument
 import ai.platon.pulsar.persist.WebPage
@@ -83,6 +84,10 @@ internal fun requireStandardSeeds(url: String, urls: List<String>?) {
     (listOf(url) + urls.orEmpty())
         .filter { it.isNotBlank() }
         .forEach { seed ->
+            // A seed written as `"<url> -opts"` is a legacy transport: the whole string is parsed
+            // as a url, so a '#' in the options half is dropped with everything after it.  The
+            // structured channel (`CrawlRequest.args`) is where a '#id' selector belongs.
+            ScrapeAPIUtils.requireTransportSafeArgs(seed, "crawl seed")
             val seedUrl = URLUtils.splitUrlArgs(seed).first
             if (!URLUtils.isStandard(seedUrl)) {
                 throw IllegalArgumentException("Malformed url: <$seedUrl>")
@@ -208,6 +213,48 @@ private fun lowercaseSchemeAndHost(url: String): String {
     val host = authority.substring(userInfoEnd).lowercase()
 
     return url.substring(0, schemeEnd).lowercase() + "://" + userInfo + host + url.substring(authorityEnd)
+}
+
+/**
+ * The two halves of a link this crawl hands to the session: the identity and the address.
+ *
+ * [NormURL][ai.platon.pulsar.skeleton.common.urls.NormURL] splits a url into exactly these two:
+ * the normalized `url` keys the page store, the page cache and every url-keyed lookup, while the
+ * raw `href` is what gets *opened*.  A crawl needs both because the spelling a site publishes
+ * (`?b=2&a=1`, a trailing slash, the case of the path) is what its anti-bot heuristics expect on
+ * the wire, while the engine's canonical spelling is what makes one page one row and one cache
+ * key.
+ *
+ * @property url the normalized identity; the row reports it and the X-SQL reads it back
+ * @property href the raw spelling, or null when it is the identity (nothing to report)
+ */
+internal data class LinkTransport(val url: String, val href: String?)
+
+/**
+ * Split [linkUrl] into the identity it is stored and deduped by, and the address it is opened by.
+ *
+ * The identity comes from `URLUtils.normalizeOrNull`, the same normalization the load path applies
+ * ([ai.platon.pulsar.skeleton.common.urls.CombinedUrlNormalizer]), so the key a row reports and the
+ * key the engine serves the page under agree — which is what keeps the X-SQL second read a cache
+ * hit.  A url that cannot be normalized keeps its own spelling as its identity: an exotic url stays
+ * diagnosable instead of fatal.
+ *
+ * `-noNorm` turns the split off: the caller asked for the spelling the site published to *be* the
+ * identity, so the raw address is the identity and there is no difference to report.
+ *
+ * @param noNorm the round's `-noNorm` option, i.e. "the raw spelling is the page's identity"
+ */
+internal fun resolveLinkTransport(linkUrl: String, noNorm: Boolean): LinkTransport {
+    val href = linkUrl.trim()
+    if (noNorm) {
+        return LinkTransport(href, null)
+    }
+
+    val identity = runCatching { URLUtils.normalizeOrNull(href) }
+        .getOrNull()
+        ?.takeIf { it.isNotBlank() }
+        ?: href
+    return LinkTransport(identity, href.takeIf { it != identity })
 }
 
 /**
@@ -835,13 +882,15 @@ internal fun stripOption(args: String, fieldName: String): String {
  * portal page return 0 out-links — `buildEffectiveArgs` existed for that (see
  * `docs-dev/copilot/ci-stabilization-4.13.x.md` §18), and this keeps it.
  *
- * A crawl also forces `-noNorm` by default: **the page a crawl asks for is the URL the site itself
- * published**, not the engine's canonical spelling of it.  Without this the load path rewrote the
- * request — query parameters reordered (`?b=2&a=1` → `?a=1&b=2`) and a trailing path slash dropped
- * (`/p/` → `/p`) — while the crawl *reported* the original spelling, so the reported URL and the
- * requested URL disagreed.  Beyond the anti-bot value of looking like the click that produced the
- * href, this keeps the X-SQL second read a cache hit: the page is frozen under the URL it will be
- * queried by (`@url`), which is the same string only when the request was not rewritten.
+ * A crawl does **not** force `-noNorm`.  The two halves of a page address are carried
+ * separately instead ([LinkTransport]): the normalized url is the identity the row reports and the
+ * X-SQL reads back, while the raw spelling the site published is the address that is opened.  A
+ * forced `-noNorm` bought the same wire behaviour by turning normalization off for the whole
+ * crawl, which cost the crawl its identity: two spellings of one page (`?b=2&a=1` and `?a=1&b=2`,
+ * `…/p/` and `…/p`) became two pages, two rows and two page-store keys — the exact opposite of the
+ * `NormURL` contract ([ai.platon.pulsar.skeleton.common.urls.NormURL]: `url` is the identity,
+ * `href` the address).  A caller who really wants the raw spelling to *be* the identity can still
+ * pass `-noNorm`, and then it is forwarded to every discovered link as before.
  *
  * **`-readonly` wins over `-refresh`** when the request asks for both, which is the one thing that
  * changed. The two options mean opposite things, and the engine has no notion of precedence between
@@ -860,7 +909,7 @@ internal fun stripOption(args: String, fieldName: String): String {
  */
 internal fun resolveRoundArgs(rawArgs: String): String {
     val args = rawArgs.trim()
-    val resolved = if (hasOption(args, "readonly")) {
+    return if (hasOption(args, "readonly")) {
         stripOption(args, "refresh")
     } else {
         when {
@@ -869,8 +918,6 @@ internal fun resolveRoundArgs(rawArgs: String): String {
             else -> "$args -refresh"
         }
     }
-    // The request URL is the one the page published: see the KDoc above.
-    return if (hasOption(resolved, "noNorm")) resolved else "$resolved -noNorm".trim()
 }
 
 /**

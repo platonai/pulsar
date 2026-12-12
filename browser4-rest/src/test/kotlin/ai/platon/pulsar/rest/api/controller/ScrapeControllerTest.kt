@@ -3,6 +3,7 @@ package ai.platon.pulsar.rest.api.controller
 import ai.platon.pulsar.agentic.tools.advanced.crawl.ScrapeRequest
 import ai.platon.pulsar.rest.api.service.ScrapeService
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
@@ -73,9 +74,24 @@ class ScrapeControllerTest {
     fun loadOptionsAreCarriedThrough() {
         assertEquals(
             "select dom_base_uri(dom) as url from load_and_select(" +
-                "'https://example.com/p/1 -refresh -requireNotBlank #title -nMaxRetry 3', ':root')",
-            submittedSql("https://example.com/p/1 -refresh -requireNotBlank #title -nMaxRetry 3")
+                "'https://example.com/p/1 -refresh -requireNotBlank [id=title] -nMaxRetry 3', ':root')",
+            submittedSql("https://example.com/p/1 -refresh -requireNotBlank [id=title] -nMaxRetry 3")
         )
+    }
+
+    @Test
+    @DisplayName("a '#' in the LoadOptions is refused before a task id is handed out")
+    fun hashInLoadOptionsIsRefusedUpfront() {
+        // The payload is one url string, so `#` starts its fragment and the option's value (and
+        // every option after it) would be dropped before parsing: the job would run without the
+        // gate and report a success with zero rows.
+        val exception = assertThrows<IllegalArgumentException> {
+            controller.submit("https://example.com/p/1 -refresh -requireNotBlank #title -nMaxRetry 3")
+        }
+
+        assertTrue(exception.message!!.contains("#title"), exception.message)
+        assertTrue(exception.message!!.contains("[id="), exception.message)
+        verify(scrapeService, never()).submitJob(any())
     }
 
     @Test

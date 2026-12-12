@@ -887,26 +887,25 @@ class CrawlSupportTest {
     @Test
     @DisplayName("a crawl still refreshes by default, so a stale stored page cannot empty the crawl")
     fun testRoundArgsRefreshByDefault() {
-        assertEquals("-refresh -noNorm", resolveRoundArgs(""))
-        assertEquals("-refresh -noNorm", resolveRoundArgs("   "))
+        assertEquals("-refresh", resolveRoundArgs(""))
+        assertEquals("-refresh", resolveRoundArgs("   "))
         assertEquals(
-            "-outLink \"a.pick\" -refresh -noNorm",
+            "-outLink \"a.pick\" -refresh",
             resolveRoundArgs("-outLink \"a.pick\" -refresh")
         )
-        assertEquals("-outLink \"a.pick\" -refresh -noNorm", resolveRoundArgs("-outLink \"a.pick\""))
+        assertEquals("-outLink \"a.pick\" -refresh", resolveRoundArgs("-outLink \"a.pick\""))
         // Any spelling counts, or the crawl would add a second, redundant refresh.
-        assertEquals("--refresh -topLinks 3 -noNorm", resolveRoundArgs("--refresh -topLinks 3"))
+        assertEquals("--refresh -topLinks 3", resolveRoundArgs("--refresh -topLinks 3"))
     }
 
     @Test
-    @DisplayName("a crawl asks for the URL the page published, not the engine's canonical spelling")
-    fun testRoundArgsDisableUrlNormalizationByDefault() {
-        // The load path canonicalizes a request (query parameters reordered, a trailing path slash
-        // dropped) while the crawl reports the href it discovered.  That makes the requested URL
-        // differ from the reported one — the wrong thing to show a site that fingerprints requests,
-        // and the wrong key for the X-SQL second read.  So the round defaults to `-noNorm`.
-        assertTrue(resolveRoundArgs("").contains("-noNorm"), resolveRoundArgs(""))
-        assertTrue(resolveRoundArgs("-readonly").contains("-noNorm"), resolveRoundArgs("-readonly"))
+    @DisplayName("the round does not turn url normalization off: identity and address travel separately")
+    fun testRoundArgsDoNotForceNoNorm() {
+        // A forced `-noNorm` made every spelling of one page a page of its own (two rows, two
+        // store keys).  The raw spelling is carried as the address instead, see
+        // resolveLinkTransport, and `-noNorm` is only honored when the caller asks for it.
+        assertFalse(resolveRoundArgs("").contains("-noNorm"), resolveRoundArgs(""))
+        assertFalse(resolveRoundArgs("-readonly").contains("-noNorm"), resolveRoundArgs("-readonly"))
         // Every recognized spelling is honored, not duplicated: `-noNorm` and the long alias
         // `--no-link-normalizer` are the two names `LoadOptions` declares for this field.
         assertEquals("-noNorm -refresh", resolveRoundArgs("-noNorm"))
@@ -919,18 +918,18 @@ class CrawlSupportTest {
         // The X-SQL second read is a guaranteed cache hit only while the page is local, and
         // `-refresh` (= -ignoreFailure -i 0s) makes every local copy look expired. The two options
         // mean opposite things, so the read-only one decides.
-        assertEquals("-readonly -noNorm", resolveRoundArgs("-readonly -refresh"))
-        assertEquals("-readonly -noNorm", resolveRoundArgs("-refresh -readonly"))
-        assertEquals("-readonly -noNorm", resolveRoundArgs("-readonly -refresh=true"))
+        assertEquals("-readonly", resolveRoundArgs("-readonly -refresh"))
+        assertEquals("-readonly", resolveRoundArgs("-refresh -readonly"))
+        assertEquals("-readonly", resolveRoundArgs("-readonly -refresh=true"))
         // A read-only crawl must not gain a refresh it did not ask for.
-        assertEquals("-readonly -noNorm", resolveRoundArgs("-readonly"))
+        assertEquals("-readonly", resolveRoundArgs("-readonly"))
         assertEquals(
-            "-outLink \"a.pick\" -topLinks 3 -readonly -noNorm",
+            "-outLink \"a.pick\" -topLinks 3 -readonly",
             resolveRoundArgs("-outLink \"a.pick\" -topLinks 3 -readonly -refresh")
         )
         // Whatever the caller asked for besides refresh is left exactly as it was.
         assertEquals(
-            "-expires 1d -readonly -parse -noNorm",
+            "-expires 1d -readonly -parse",
             resolveRoundArgs("-expires 1d -readonly -parse -refresh")
         )
     }
@@ -941,14 +940,51 @@ class CrawlSupportTest {
         // The tokens are split on whitespace, so a quoted selector is its own token; a strip that
         // matched substrings would corrupt it.
         assertEquals(
-            "-outLink \"a.refresh.js\" -readonly -noNorm",
+            "-outLink \"a.refresh.js\" -readonly",
             resolveRoundArgs("-outLink \"a.refresh.js\" -readonly -refresh")
         )
         // `-refresh` inside a pattern value is not the option either.
         assertEquals(
-            "-outLinkPattern refresh -readonly -noNorm",
+            "-outLinkPattern refresh -readonly",
             resolveRoundArgs("-outLinkPattern refresh -readonly -refresh")
         )
+    }
+
+    // ------------------------------------------------------------------
+    // resolveLinkTransport
+    // ------------------------------------------------------------------
+
+    @Test
+    @DisplayName("two spellings of one page are one identity, and the raw spelling is kept as the address")
+    fun testLinkTransportFoldsSpellings() {
+        val first = resolveLinkTransport("https://Example.com/p/?b=2&a=1", noNorm = false)
+        val second = resolveLinkTransport("https://example.com/p?a=1&b=2", noNorm = false)
+
+        assertEquals(first.url, second.url, "one page must have one identity")
+        // The spelling that was not canonical keeps what it was found as; the canonical one has
+        // nothing to report.
+        assertEquals("https://Example.com/p/?b=2&a=1", first.href)
+        assertNull(second.href)
+    }
+
+    @Test
+    @DisplayName("a spelling that is already the identity has no address to report")
+    fun testLinkTransportReportsNoDifference() {
+        val canonical = resolveLinkTransport("https://example.com/p", noNorm = false).url
+        val transport = resolveLinkTransport(canonical, noNorm = false)
+
+        assertEquals(canonical, transport.url)
+        assertNull(transport.href)
+    }
+
+    @Test
+    @DisplayName("-noNorm makes the raw spelling the identity, with nothing to report")
+    fun testLinkTransportHonorsNoNorm() {
+        val raw = "https://Example.com/p/?b=2&a=1"
+        val transport = resolveLinkTransport(raw, noNorm = true)
+
+        assertEquals(raw, transport.url)
+        assertNull(transport.href)
     }
 
     // ------------------------------------------------------------------

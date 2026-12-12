@@ -13476,7 +13476,7 @@ async fn handle_html_snapshot_query(
             .read_to_string(&mut input)
             .map_err(|e| format!("Failed to read X-SQL query from stdin: {e}"))?;
         if input.trim().is_empty() {
-            return Err("Stdin was empty. Provide a non-empty X-SQL query via stdin.".to_string());
+            return Err("Stdin was empty. Provide a non-empty X-SQL query via stdin.".to_string().into());
         }
         input
     } else {
@@ -13499,7 +13499,8 @@ async fn handle_html_snapshot_query(
     if sql_raw.is_empty() && !has_sql_base64_value {
         return Err(
             "--sql is required. Provide an inline X-SQL query, @file.sql, --sql-stdin, or --sql-base64."
-                .to_string(),
+                .to_string()
+                .into(),
         );
     }
 
@@ -19215,7 +19216,7 @@ async fn handle_swarm_submit(
     client: &Client,
     base_url: &str,
     tool_params: &Value,
-) -> Result<usize, String> {
+) -> Result<usize, CliError> {
     // Every invocation gets one batch id; all of its tasks carry it so the batch
     // can be tracked as a unit (`swarm list --batch <id>`).
     let batch_id = resolve_batch_id(tool_params);
@@ -19227,7 +19228,7 @@ async fn handle_swarm_submit(
     let query_raw = tool_params.get("sql").and_then(|v| v.as_str());
 
     if url.is_empty() && seed_file.is_none() {
-        return Err("A URL or --seed-file is required.".to_string());
+        return Err("A URL or --seed-file is required.".to_string().into());
     }
 
     // Read query from file if prefixed with @
@@ -19257,7 +19258,7 @@ async fn handle_swarm_submit(
     }
 
     if urls.is_empty() {
-        return Err("No URLs to submit.".to_string());
+        return Err("No URLs to submit.".to_string().into());
     }
 
     // Build load options string from flags
@@ -19287,7 +19288,6 @@ async fn handle_swarm_submit(
     if let Some(v) = tool_params.get("loadOptions").and_then(|v| v.as_str()) {
         let v = v.trim();
         if !v.is_empty() {
-            warn_on_hash_in_load_options(v);
             load_opts.push(v.to_string());
         }
     }
@@ -19314,6 +19314,10 @@ async fn handle_swarm_submit(
             } else {
                 format!("{} {}", u, opts_str)
             };
+            // The payload is one string the backend parses as a url, so a '#' in the options
+            // half would silently drop the option and everything after it.  The structured
+            // `swarm query` request (`args` field) is the channel where '#' is literal.
+            refuse_hash_in_load_options(&command, "--load-options")?;
             (
                 submit_swarm_payload(client, base_url, &command, Some(&batch_id)).await?,
                 "submit",
@@ -19382,7 +19386,7 @@ async fn handle_swarm_query(
     client: &Client,
     base_url: &str,
     tool_params: &Value,
-) -> Result<usize, String> {
+) -> Result<usize, CliError> {
     // One batch id per invocation, stamped on every task it submits.
     let batch_id = resolve_batch_id(tool_params);
     let url = tool_params
@@ -19403,7 +19407,7 @@ async fn handle_swarm_query(
             .read_to_string(&mut input)
             .map_err(|e| format!("Failed to read X-SQL query from stdin: {e}"))?;
         if input.trim().is_empty() {
-            return Err("Stdin was empty. Provide a non-empty X-SQL query via stdin.".to_string());
+            return Err("Stdin was empty. Provide a non-empty X-SQL query via stdin.".to_string().into());
         }
         Some(input)
     } else {
@@ -19414,7 +19418,7 @@ async fn handle_swarm_query(
     };
 
     if url.is_empty() && seed_file.is_none() {
-        return Err("A URL or --seed-file is required.".to_string());
+        return Err("A URL or --seed-file is required.".to_string().into());
     }
     // Allow --sql-base64 standalone (without --sql): the base64 value is decoded
     // later by maybe_decode_base64_sql. If sqlBase64 has a non-empty string value,
@@ -19428,7 +19432,8 @@ async fn handle_swarm_query(
     if query_raw.as_ref().map_or(true, |q| q.is_empty()) && !has_sql_base64_value {
         return Err(
             "--sql is required. Provide an inline X-SQL query, @file.sql, --sql-stdin, or --sql-base64."
-                .to_string(),
+                .to_string()
+                .into(),
         );
     }
 
@@ -19465,7 +19470,7 @@ async fn handle_swarm_query(
     }
 
     if urls.is_empty() {
-        return Err("No URLs to query.".to_string());
+        return Err("No URLs to query.".to_string().into());
     }
 
     // Build load options string from flags
@@ -19488,7 +19493,6 @@ async fn handle_swarm_query(
     if let Some(v) = tool_params.get("loadOptions").and_then(|v| v.as_str()) {
         let v = v.trim();
         if !v.is_empty() {
-            warn_on_hash_in_load_options(v);
             load_opts.push(v.to_string());
         }
     }
@@ -20784,20 +20788,53 @@ async fn swarm_wait_for_jobs(
     }
 }
 
-/// Outcome of a single swarm job, as observed while `--wait` polled it.
-/// Warn when free-form LoadOptions contain a `#`.
+/// The url half of a `<url> [args]` payload: everything before the first whitespace.
 ///
-/// The URL/args splitter treats `#` as a fragment delimiter, so everything
-/// after it — including the option's value and any options that follow — is
-/// silently dropped before parsing.  A `#id` selector therefore never reaches
-/// the page-quality gate.  Failing loudly here beats a silent no-op.
-fn warn_on_hash_in_load_options(opts: &str) {
-    if opts.contains('#') {
-        eprintln!(
-            "⚠ --load-options contains '#': the URL/args parser treats '#' as a fragment \
-             delimiter and drops the rest of the option string.\n  \
-             Use an attribute selector instead, e.g. -requireNotBlank \"[id=productTitle]\"."
-        );
+/// `<url> -args` is a legacy transport the backend parses as a whole url, so the split here has to
+/// agree with it — and must not go through a url parser: `#` would swallow the args half.
+fn url_part_of_payload(payload: &str) -> &str {
+    let trimmed = payload.trim();
+    match trimmed.find(char::is_whitespace) {
+        Some(boundary) => &trimmed[..boundary],
+        None => trimmed,
+    }
+}
+
+/// The LoadOptions half of a `<url> [args]` payload, empty when it carries none.
+fn args_part_of_payload(payload: &str) -> &str {
+    let trimmed = payload.trim();
+    match trimmed.find(char::is_whitespace) {
+        Some(boundary) => trimmed[boundary..].trim(),
+        None => "",
+    }
+}
+
+/// The first LoadOptions token of [payload] that contains a `#`, if any.
+///
+/// `<url> -args` is one string that the backend parses as a url, where `#` starts the fragment:
+/// the option's value and every option after it are dropped before parsing.  `-cbc "#reviews"`
+/// therefore never reaches the page, and the caller is told nothing.  Only the args half is
+/// inspected — a `#` in the url half is a legitimate fragment.
+fn hash_in_load_options(payload: &str) -> Option<String> {
+    args_part_of_payload(payload)
+        .split_whitespace()
+        .find(|token| token.contains('#'))
+        .map(str::to_string)
+}
+
+/// Refuse a payload whose LoadOptions half contains `#`, with [ExitCode::Usage].
+fn refuse_hash_in_load_options(payload: &str, what: &str) -> Result<(), CliError> {
+    match hash_in_load_options(payload) {
+        None => Ok(()),
+        Some(token) => Err(CliError(
+            ExitCode::Usage,
+            format!(
+                "{what} contains '#' in its LoadOptions (<{token}>). The url parser treats '#' as a \
+                 fragment delimiter and drops the rest of the option string, so the option would \
+                 never take effect. Use an attribute selector instead, e.g. \
+                 -requireNotBlank \"[id=productTitle]\"."
+            ),
+        )),
     }
 }
 
@@ -21687,7 +21724,7 @@ fn crawl_task_summary_line(parsed: &Value) -> Option<String> {
 /// successful re-crawl.
 fn crawl_result_page_row(page: &Value) -> String {
     let depth = page["depth"].as_i64().unwrap_or(0);
-    let url = page["url"].as_str().unwrap_or("");
+    let url = crawl_row_url(page);
     let title = page["title"].as_str().unwrap_or("");
     let run = page["run"].as_i64().unwrap_or(1);
     let mut provenance: Vec<String> = Vec::new();
@@ -22559,7 +22596,7 @@ const MAX_REPORTED_CRAWL_SEED_PROBLEMS: usize = 5;
 /// scrape payloads do — the server splits them with `URLUtils.splitUrlArgs` — so only the first
 /// whitespace-separated token is the address.
 fn crawl_seed_url_part(seed: &str) -> &str {
-    seed.trim().split_whitespace().next().unwrap_or("")
+    url_part_of_payload(seed)
 }
 
 /// Why [seed] cannot start a crawl, or `None` when it can.
@@ -22574,6 +22611,18 @@ fn crawl_seed_problem(seed: &str) -> Option<String> {
     // An absent seed is reported as "No URLs provided", not as a malformed one.
     if raw.is_empty() {
         return None;
+    }
+
+    // A seed may carry trailing LoadOptions (`https://example.com -expires 1d`), and the backend
+    // splits them out of the same string with a url parser — which drops everything from a '#'
+    // on.  A `#id` selector there would vanish, so it is refused here (the structured `--args`
+    // channel is where a '#' belongs).
+    if let Some(token) = hash_in_load_options(seed) {
+        return Some(format!(
+            "the trailing options contain '#' (<{token}>), which the url parser drops together with \
+             the rest of the option string — pass the selector as an attribute instead, e.g. \
+             -requireNotBlank \"[id=productTitle]\", or use --args"
+        ));
     }
 
     // Checked before the parser: a schemeless address with a port (`localhost:18080/ec`) does
@@ -23814,7 +23863,7 @@ async fn handle_crawl(
 
                     if let Some(pages) = pages {
                         for page in pages {
-                            let page_url = page["url"].as_str().unwrap_or("");
+                            let page_url = crawl_row_url(page);
                             let page_title = page["title"].as_str().unwrap_or("");
                             let page_depth = page["depth"].as_i64().unwrap_or(0);
                             let extraction_error = page["extractionError"].as_str();
@@ -24025,6 +24074,20 @@ async fn handle_crawl(
 // ---------------------------------------------------------------------------
 // Output formatting helpers for extracted crawl data
 // ---------------------------------------------------------------------------
+
+/// The url cell of a crawl result row.
+///
+/// The row's `url` is the page's **identity** — the normalized spelling the page store and the
+/// page cache are keyed by, so `?b=2&a=1` and `?a=1&b=2` are one page and one row.  When the crawl
+/// opened a different spelling (the one the site published) the row carries it as `requestedUrl`;
+/// showing it is what keeps the reported address verifiable against the site.
+fn crawl_row_url(page: &Value) -> String {
+    let url = page["url"].as_str().unwrap_or("");
+    match page["requestedUrl"].as_str().filter(|s| !s.is_empty()) {
+        Some(requested) => format!("{} (requested {})", url, requested),
+        None => url.to_string(),
+    }
+}
 
 /// Format seconds as a compact human age (e.g. "45s", "2m 5s", "1h 3m").
 fn format_store_age(seconds: i64) -> String {
@@ -52706,6 +52769,53 @@ linkGroups:
     fn resolve_crawl_urls_keeps_a_seed_with_load_options_intact() {
         let urls = resolve_crawl_urls("https://example.com -expires 1d", None).unwrap();
         assert_eq!(urls, vec!["https://example.com -expires 1d"]);
+    }
+
+    // -------------------------------------------------------------------
+    // '#' in the legacy `<url> [args]` transport
+    // -------------------------------------------------------------------
+
+    #[test]
+    fn payload_splits_at_the_first_blank() {
+        assert_eq!("https://example.com/p", url_part_of_payload(" https://example.com/p -refresh "));
+        assert_eq!("-refresh", args_part_of_payload(" https://example.com/p -refresh "));
+        assert_eq!("", args_part_of_payload("https://example.com/p"));
+        // A '#' in the url half is a fragment, not a delimiter for the split.
+        assert_eq!("https://example.com/p#section", url_part_of_payload("https://example.com/p#section -refresh"));
+    }
+
+    #[test]
+    fn hash_in_load_options_ignores_the_url_fragment() {
+        assert_eq!(None, hash_in_load_options("https://example.com/p#section -refresh"));
+        assert_eq!(
+            Some("'#productTitle'".to_string()),
+            hash_in_load_options("https://example.com/p -requireNotBlank '#productTitle'")
+        );
+    }
+
+    #[test]
+    fn a_swarm_payload_with_a_hash_option_is_a_usage_error() {
+        let err = refuse_hash_in_load_options(
+            "https://example.com/p -requireNotBlank '#productTitle'",
+            "--load-options",
+        )
+        .unwrap_err();
+        assert_eq!(ExitCode::Usage as i32, err.code() as i32);
+        assert!(err.1.contains("#productTitle"), "got: {}", err.1);
+        assert!(err.1.contains("[id=productTitle]"), "got: {}", err.1);
+    }
+
+    #[test]
+    fn a_swarm_payload_with_a_url_fragment_is_accepted() {
+        assert!(refuse_hash_in_load_options("https://example.com/p#section -refresh", "--load-options").is_ok());
+    }
+
+    #[test]
+    fn resolve_crawl_urls_refuses_a_seed_whose_options_contain_a_hash() {
+        let err = resolve_crawl_urls("https://example.com/p -cbc '#reviews'", None).unwrap_err();
+        assert_eq!(ExitCode::Usage as i32, err.code() as i32);
+        assert!(err.1.contains("#reviews"), "got: {}", err.1);
+        assert!(err.1.contains("[id=productTitle]"), "got: {}", err.1);
     }
 
     // -------------------------------------------------------------------

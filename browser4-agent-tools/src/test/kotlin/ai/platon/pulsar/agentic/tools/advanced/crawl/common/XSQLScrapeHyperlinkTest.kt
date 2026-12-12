@@ -48,6 +48,26 @@ class XSQLScrapeHyperlinkTest {
         )
     }
 
+    @Test
+    @DisplayName("the caller's structured args reach the load, where '#' is a literal")
+    fun structuredArgsReachTheLoad() {
+        // The statement's url cannot carry them: it is parsed as a url, and a '#' there starts the
+        // fragment, so `-requireNotBlank '#productTitle'` would lose its value and every option
+        // after it. As the load's own args the same string is ordinary argv.
+        val request = ScrapeRequest(
+            "select dom_text(dom) as t from load_and_select('@url', ':root')",
+        ).also { it.args = "-requireNotBlank '#productTitle' -cbc '#reviews'" }
+        val link = XSQLHyperlink(
+            request,
+            NormXSQL("https://example.com", "", "select dom_text(dom) as t"),
+            fakeSession(),
+        )
+
+        assertTrue(link.args!!.startsWith("-parse"), link.args)
+        assertTrue(link.args!!.contains("-requireNotBlank '#productTitle'"), link.args)
+        assertTrue(link.args!!.contains("-cbc '#reviews'"), link.args)
+    }
+
     /**
      * The hyperlink never touches the session for the onLoaded paths under
      * test, so a no-op dynamic proxy is enough.

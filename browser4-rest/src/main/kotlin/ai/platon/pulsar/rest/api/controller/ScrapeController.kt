@@ -80,6 +80,10 @@ class ScrapeController(
             // or X-SQL" about a perfectly good url — while letting the url text escape the literal.
             // Both belong to the shared implementation, see ScrapeAPIUtils.
             ScrapeAPIUtils.requireStandardUrl(payload)
+            // The payload is one url string, and its LoadOptions half is parsed as part of that
+            // url: a '#' there drops the option's value and every option after it.  Refuse it at
+            // the boundary instead of running a task whose selectors were never applied.
+            ScrapeAPIUtils.requireTransportSafeArgs(payload, "scrape payload")
             val literal = ScrapeAPIUtils.escapeSqlStringLiteral(payload)
             "select dom_base_uri(dom) as url from load_and_select('$literal', ':root')"
         } else payload

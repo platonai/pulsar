@@ -182,15 +182,31 @@ class SwarmControllerTest {
 
         Mockito.`when`(facade.submit(any<ScrapeRequest>(), anyOrNull())).thenReturn("mock-uuid")
 
-        controller.submit("https://example.com/p/1 -refresh -requireNotBlank #title -nMaxRetry 3")
+        controller.submit("https://example.com/p/1 -refresh -requireNotBlank [id=title] -nMaxRetry 3")
 
         val captor = argumentCaptor<ScrapeRequest>()
         verify(facade).submit(captor.capture(), anyOrNull())
         assertEquals(
             "select dom_base_uri(dom) as url from load_and_select(" +
-                "'https://example.com/p/1 -refresh -requireNotBlank #title -nMaxRetry 3', ':root')",
+                "'https://example.com/p/1 -refresh -requireNotBlank [id=title] -nMaxRetry 3', ':root')",
             captor.firstValue.sql
         )
+    }
+
+    @Test
+    fun submitWithHashInLoadOptionsIsRefusedBeforeATaskIsHandedOut() {
+        // The payload is one url string: `#` starts its fragment, so `-requireNotBlank #title`
+        // would silently lose the value *and* the options after it, and the job would run without
+        // the gate and return zero rows with a success status.
+        val sessionManager = Mockito.mock(PulsarSessionManager::class.java)
+        val controller = newController(sessionManager)
+
+        val exception = assertThrows<IllegalArgumentException> {
+            controller.submit("https://example.com/p/1 -refresh -requireNotBlank #title -nMaxRetry 3")
+        }
+        assertTrue(exception.message!!.contains("#title"), exception.message)
+        assertTrue(exception.message!!.contains("[id="), exception.message)
+        verify(facade, never()).submit(any<ScrapeRequest>(), anyOrNull())
     }
 
     @Test

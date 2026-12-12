@@ -110,6 +110,9 @@ class SwarmController(
             // rejected here rather than in the job.  Both live in ScrapeAPIUtils,
             // so the two submit endpoints cannot drift apart again.
             ScrapeAPIUtils.requireStandardUrl(payload)
+            // One url string, so its LoadOptions half is parsed as part of the url: a '#' there
+            // silently drops the option's value and everything after it (see ScrapeAPIUtils).
+            ScrapeAPIUtils.requireTransportSafeArgs(payload, "swarm payload")
             val literal = ScrapeAPIUtils.escapeSqlStringLiteral(payload)
             "select dom_base_uri(dom) as url from load_and_select('$literal', ':root')"
         } else payload

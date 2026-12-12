@@ -331,7 +331,18 @@ data class CrawlRound(
 )
 
 data class CrawlPageResult(
+    /**
+     * The page's identity: the normalized url the page store, the page cache and this row are
+     * keyed by.  Two spellings of one page (`?b=2&a=1` and `?a=1&b=2`, a trailing slash) report
+     * one [url], which is what makes the dedupe and the X-SQL second read agree.
+     * */
     val url: String,
+    /**
+     * The address this crawl actually opened, when it differs from [url] — the raw spelling the
+     * site published.  Present only on a difference, so a row that was fetched as written says
+     * nothing extra; when present, [url] is the identity and this is what went over the wire.
+     * */
+    val requestedUrl: String? = null,
     val title: String? = null,
     val contentLength: Long? = null,
     val depth: Int = 0,

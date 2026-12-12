@@ -128,7 +128,18 @@ open class XSQLHyperlink(
         response.resultSet = emptyList()
     }
 
-    override var args: String? = "-parse ${sql.args}"
+    /**
+     * The load's own args: `-parse`, the options written next to the url inside the statement, and
+     * the caller's structured options ([ai.platon.pulsar.agentic.tools.advanced.crawl.ScrapeRequest.args]).
+     *
+     * All three have to be here rather than in the statement's url: the url inside the SQL is
+     * parsed as a url, so a `#` in an option value (`-requireNotBlank '#productTitle'`) is dropped
+     * with everything after it.  As the load's argv, `#` is an ordinary character.
+     * */
+    override var args: String? = listOf("-parse", sql.args, request.args.orEmpty())
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .joinToString(" ")
     override var eventHandlers = PageEventHandlersFactory.create(
         loadEventHandlers = LoadEventHandlers(this, response),
         crawlEventHandlers = CrawlEventHandlers(this, response),

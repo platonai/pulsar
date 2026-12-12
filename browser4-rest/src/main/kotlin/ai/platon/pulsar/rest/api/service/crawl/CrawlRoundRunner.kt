@@ -122,6 +122,10 @@ internal class CrawlRoundRunner(
         // caches and protocol-level state from prior sessions don't cause 0-byte responses for URLs
         // after the first — unless the caller asked for a read-only crawl, see resolveRoundArgs.
         val effectiveArgs = resolveRoundArgs(request.args)
+        // The identity a row reports and the X-SQL reads back, and the address the seed is opened
+        // by.  Both halves stay available to the failure rows below, so a failed seed reports the
+        // same identity a successful one would.
+        val transport = resolveLinkTransport(request.url, hasOption(effectiveArgs, "noNorm"))
 
         var lastError: Exception? = null
         repeat(MAX_FETCH_RETRIES) { attempt ->
@@ -152,7 +156,8 @@ internal class CrawlRoundRunner(
                     }
                     logger.error("Crawl {}: {} for '{}' after {} attempts", taskId, msg, request.url, MAX_FETCH_RETRIES)
                     return listOf(CrawlPageResult(
-                        url = request.url, title = null, contentLength = 0, depth = 0,
+                        url = transport.url, requestedUrl = transport.href,
+                        title = null, contentLength = 0, depth = 0,
                         extractionError = msg,
                         fetchedAt = Instant.now(), run = run
                     ))
@@ -163,7 +168,7 @@ internal class CrawlRoundRunner(
                 val extractionResult = if (request.sql != null) {
                     // The page and its document travel with the query: they are what makes the
                     // read-only X-SQL a local read instead of a hidden re-fetch.
-                    executeCrawlSqlQuery(session, request.url, request.sql, page, document)
+                    executeCrawlSqlQuery(session, transport.url, request.sql, page, document)
                 } else Pair(null, null)
 
                 // Fallback: if document.title is blank, try extracting <title>
@@ -175,7 +180,8 @@ internal class CrawlRoundRunner(
 
                 val (servedFromStore, storeAgeSeconds) = storeServeMarkers(page)
                 val result = CrawlPageResult(
-                    url = request.url,
+                    url = transport.url,
+                    requestedUrl = transport.href,
                     title = title,
                     contentLength = page.contentLength,
                     depth = 0,
@@ -204,7 +210,8 @@ internal class CrawlRoundRunner(
                 logger.error("Crawl {}: failed to fetch seed URL {}", taskId, request.url, e)
                 return listOf(
                     CrawlPageResult(
-                        url = request.url,
+                        url = transport.url,
+                        requestedUrl = transport.href,
                         title = null,
                         contentLength = null,
                         depth = 0,
@@ -220,7 +227,7 @@ internal class CrawlRoundRunner(
         // All retries exhausted with 0-byte results
         logger.error("Crawl {}: all {} fetch attempts returned 0 bytes for '{}'", taskId, MAX_FETCH_RETRIES, request.url)
         return listOf(CrawlPageResult(
-            url = request.url, title = null, contentLength = 0, depth = 0,
+            url = transport.url, requestedUrl = transport.href, title = null, contentLength = 0, depth = 0,
             extractionError = lastError?.message ?: "All fetch attempts returned 0 bytes",
             fetchedAt = Instant.now(), run = run
         ))
@@ -374,6 +381,10 @@ internal class CrawlRoundRunner(
              * URL again under the token that retry claimed ([resolveDeliveryAttempt]).
              */
             fun submitAttempt(linkUrl: String, token: Long) {
+                // The identity the row and the X-SQL are keyed by, and the raw spelling that is
+                // opened (see resolveLinkTransport).  They differ while the load normalizes the
+                // url, which is the engine's default and the crawl's too.
+                val transport = resolveLinkTransport(linkUrl, options.noNorm)
                 val onParse = parse@{ _page: WebPage, _document: FeaturedDocument ->
                     if (!ledger.enter()) {
                         logger.debug(
@@ -406,7 +417,7 @@ internal class CrawlRoundRunner(
                         emptyDeliveries.remove(normalizeForVisit(linkUrl))
                         if (recorded.add(normalizeForVisit(linkUrl))) {
                             val extractionResult = if (request.sql != null) {
-                                executeCrawlSqlQuery(session, linkUrl, request.sql, _page, _document)
+                                executeCrawlSqlQuery(session, transport.url, request.sql, _page, _document)
                             } else Pair(null, null)
                             val (servedFromStore, storeAgeSeconds) = storeServeMarkers(_page)
                             // A continued round re-fetches URLs the first run queued, so
@@ -417,7 +428,8 @@ internal class CrawlRoundRunner(
                             val published = synchronized(results) {
                                 results.add(
                                     CrawlPageResult(
-                                        url = linkUrl,
+                                        url = transport.url,
+                                        requestedUrl = transport.href,
                                         title = _document.title.takeIf { !it.isNullOrBlank() }
                                             ?: extractTitleFromHtml(_document.html),
                                         contentLength = _page.contentLength,
@@ -458,7 +470,9 @@ internal class CrawlRoundRunner(
                     }
                     null
                 }
-                val hyperlink = ParsableHyperlink("$linkUrl $linkArgs", onParse)
+                // The url is the identity and the args/href are fields: appending the args to the
+                // url string would let the url parser truncate a selector that contains '#'.
+                val hyperlink = ParsableHyperlink(transport.url, linkArgs, transport.href, onParse)
                 // A fetch that never fires a parse event (retry budget exhausted,
                 // dropped task, terminal 4xx/5xx) is settled here instead of
                 // vanishing from the result — and a load that delivered nothing gets
@@ -628,6 +642,11 @@ internal class CrawlRoundRunner(
             val depths = ConcurrentHashMap<String, Int>().apply {
                 resume?.depths?.forEach { (k, v) -> put(k, v) }
             }
+            // The raw spelling each queued identity was submitted under.  A row reports the
+            // normalized url (the store/cache key) and, when it differs, the address that was
+            // actually opened — the difference is what `-noNorm` used to hide by turning
+            // normalization off for the whole crawl.  See resolveLinkTransport.
+            val spellings = ConcurrentHashMap<String, String>()
             // Serializes the visited-check + visited-mark + submit sequence so two
             // pages that discover the same child cannot both pass the check and
             // submit it twice.
@@ -735,6 +754,7 @@ internal class CrawlRoundRunner(
                         results.add(
                             CrawlPageResult(
                                 url = page.url,
+                                requestedUrl = queueKey?.let { spellings[it] }?.takeIf { it != page.url },
                                 title = document.title.takeIf { !it.isNullOrBlank() }
                                     ?: extractTitleFromHtml(document.html),
                                 contentLength = page.contentLength,
@@ -813,6 +833,7 @@ internal class CrawlRoundRunner(
                             progress.publishSubmitted(newLinks.map { CrawlWorkItem(it, childDepth) })
                             newLinks.forEach { link ->
                                 depths[normalizeForVisit(link)] = childDepth
+                                spellings[normalizeForVisit(link)] = link
                                 // Register before submitting: a page that settles
                                 // faster than it is counted would end the round.
                                 // `submit` refuses once the round is terminal and
@@ -889,7 +910,12 @@ internal class CrawlRoundRunner(
             } // parseHandler defined
 
             submitAttempt = { url, depth, token ->
-                val hyperlink = ParsableHyperlink("$url ${buildLinkArgs(options, expandable = true)}", parseHandler)
+                // The identity is the row's url and the X-SQL's key; the raw spelling is the
+                // address.  Both travel as fields, so a '#' in the options survives.
+                val transport = resolveLinkTransport(url, options.noNorm)
+                val hyperlink = ParsableHyperlink(
+                    transport.url, buildLinkArgs(options, expandable = true), transport.href, parseHandler
+                )
                 // A fetch that never fires a parse event (retry budget exhausted,
                 // dropped task, terminal 4xx/5xx) is settled here instead of vanishing
                 // from the result — and a load that delivered nothing is retried here
@@ -927,6 +953,7 @@ internal class CrawlRoundRunner(
                 progress.publishSubmitted(work)
                 work.forEach { item ->
                     depths.putIfAbsent(item.key, item.depth)
+                    spellings.putIfAbsent(item.key, item.url)
                     if (ledger.submit(item.url, item.depth)) {
                         queued++
                         submitAttempt(item.url, item.depth, ledger.beginAttempt(item.url))
@@ -944,6 +971,7 @@ internal class CrawlRoundRunner(
                 val seedKey = normalizeForVisit(request.url)
                 visited.add(seedKey)
                 depths[seedKey] = 0
+                spellings[seedKey] = request.url
                 progress.publishSubmitted(listOf(CrawlWorkItem(request.url, 0)))
                 // A refused seed submission must not be followed by a wait for a page
                 // that was never queued.  (Nothing can make the ledger terminal this

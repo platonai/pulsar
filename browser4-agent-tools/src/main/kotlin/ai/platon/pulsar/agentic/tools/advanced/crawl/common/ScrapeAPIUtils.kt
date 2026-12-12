@@ -49,6 +49,10 @@ object ScrapeAPIUtils {
 
         val configuredUrl = extractConfiguredUrl(rawSql) ?: throw IllegalArgumentException("Illegal sql, no url found>>>\n$rawSql\n<<<")
 
+        // The url inside the statement travels as one string, so its LoadOptions half must not
+        // contain '#': `splitUrlArgs` would drop the rest of the statement's url silently.
+        requireTransportSafeArgs(configuredUrl, "X-SQL url")
+
         val (url, args) = URLUtils.splitUrlArgs(configuredUrl)
 
         if (!URLUtils.isStandard(url)) {
@@ -243,6 +247,57 @@ object ScrapeAPIUtils {
             queryUrl, stored.prevFetchTime, stored.contentLength
         )
         return stored
+    }
+
+    /**
+     * Split a `<url> [args]` payload into its url and its LoadOptions halves **without** parsing
+     * it as a url.
+     *
+     * The split is at the **first blank**, and it deliberately does not go through
+     * `URLUtils.splitUrlArgs`: that parser reads the payload as a url and drops everything from
+     * the first `#` on, which is exactly the loss [requireTransportSafeArgs] exists to report.
+     * */
+    fun splitConfiguredUrlForTransport(spec: String): Pair<String, String> {
+        val trimmed = spec.trim()
+        val blank = trimmed.indexOfFirst { it.isWhitespace() }
+        return if (blank < 0) {
+            trimmed to ""
+        } else {
+            trimmed.substring(0, blank) to trimmed.substring(blank + 1).trim()
+        }
+    }
+
+    /**
+     * Refuse a payload whose LoadOptions half contains `#`, before anything parses it as a url.
+     *
+     * `<url> -opts` is a legacy transport: the whole string is parsed as a url, so a `#` in the
+     * options half — and everything after it — is silently dropped.  A `-requireNotBlank
+     * '#productTitle'` then never reaches the page-quality gate and the caller gets a successful
+     * task with no rows instead of an error.  Failing loudly at the boundary is the only outcome
+     * the caller can act on.
+     *
+     * A `#` in the **url** half is a fragment and stays legal; so does a `#` in a structured args
+     * channel (`LoadOptions` parsed as argv), which is why only the args half is inspected here.
+     *
+     * @param spec the raw `<url> [args]` payload
+     * @param transport what the payload is (`scrape payload`, `crawl seed`, an X-SQL statement),
+     *   named in the message so the caller knows which field to fix
+     * @throws IllegalArgumentException naming the offending token and the selector form to use
+     * */
+    @Throws(IllegalArgumentException::class)
+    fun requireTransportSafeArgs(spec: String, transport: String = "payload") {
+        val args = splitConfiguredUrlForTransport(spec).second
+        if (args.isEmpty() || '#' !in args) {
+            return
+        }
+
+        val offending = args.split("\\s+".toRegex()).first { '#' in it }
+        throw IllegalArgumentException(
+            "The LoadOptions of this $transport contain '#', which the url parser drops together " +
+                "with the option's value and every option after it: <$offending>. " +
+                "Use an attribute selector instead, e.g. -requireNotBlank \"[id=productTitle]\", " +
+                "or pass the options through the structured args field, where '#' is literal."
+        )
     }
 
     @Throws(IllegalArgumentException::class)

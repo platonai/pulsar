@@ -117,7 +117,7 @@ browser4-cli swarm submit <url> [--seed-file ./urls.txt] [--deadline ISO] [--exp
 | `--expires` | Cache expiration (e.g. `1d`, `1h`, `30m`) |
 | `--refresh` | Force fresh fetch, ignore cache |
 | `--parse` | Parse page immediately after fetching (required for later X-SQL queries) |
-| `--load-options` | Free-form LoadOptions appended verbatim: page-quality gates, cache freshness, retry control (e.g. `-requireNotBlank '#productTitle' -nMaxRetry 3`) |
+| `--load-options` | Free-form LoadOptions appended verbatim: page-quality gates, cache freshness, retry control (e.g. `-requireNotBlank "[id=productTitle]" -nMaxRetry 3`). A `#` is only safe in `swarm query` — see the note below |
 | `--batch-id` | Batch id stamped on every task of this submission. Generated when omitted; use your own to correlate with an external system |
 | `--wait` | Block until all submitted jobs reach a terminal state (polls every 2s, 5-minute window) |
 
@@ -187,11 +187,19 @@ afterwards — no need to remember individual task uuids.
 > default for JS-heavy product pages) and prefer many small batches over one
 > huge burst on a memory-constrained host.
 
-> **LoadOptions pitfall — `#` in a value:** the URL/args parser treats `#` as a
-> fragment delimiter, so `-requireNotBlank '#productTitle'` silently loses the
-> rest of the option string (the CLI prints a warning).  Use an attribute
-> selector — `-requireNotBlank "[id=productTitle]"` — or another gate
-> (`-requireSize`, `-requireImages`) instead.
+> **LoadOptions and `#` — the two modes differ.** They carry the options differently:
+>
+> * `swarm query` passes `--load-options` as a **structured field**, so a `#id`
+>   selector is a literal and works:
+>   `--load-options '-cbc "#show-reviews" -requireNotBlank "#reviewText"'`.
+> * `swarm submit` sends `<url> <options>` as **one payload string**, which the
+>   backend parses as a url: `#` starts the fragment there, so the option's value
+>   and every option after it would be dropped.  The CLI refuses such a payload
+>   (exit `2`) and the REST endpoint answers `400` instead of running the job
+>   without the gate.
+>
+> For `swarm submit`, use an attribute selector — `-requireNotBlank
+> "[id=productTitle]"` — or switch to `swarm query`.
 
 > **Note:** Prefer `swarm query` over `swarm submit --sql` for X-SQL extraction — it enforces `--sql` as required.
 

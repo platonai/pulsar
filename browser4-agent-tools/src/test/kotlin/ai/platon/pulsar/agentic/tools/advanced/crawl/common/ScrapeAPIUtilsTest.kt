@@ -272,6 +272,40 @@ class ScrapeAPIUtilsTest {
         ) as PulsarSession
     }
 
+    // -----------------------------------------------------------------
+    // The legacy `<url> [args]` transport
+    // -----------------------------------------------------------------
+
+    @Test
+    @DisplayName("a payload splits at the first blank, without letting '#' swallow the args")
+    fun payloadSplitsAtTheFirstBlank() {
+        assertEquals("https://example.com/p" to "", ScrapeAPIUtils.splitConfiguredUrlForTransport("https://example.com/p"))
+        assertEquals(
+            "https://example.com/p" to "-requireNotBlank #main",
+            ScrapeAPIUtils.splitConfiguredUrlForTransport("  https://example.com/p   -requireNotBlank #main  ")
+        )
+    }
+
+    @Test
+    @DisplayName("a '#' in the url half is a fragment and stays legal")
+    fun hashInTheUrlHalfIsLegal() {
+        ScrapeAPIUtils.requireTransportSafeArgs("https://example.com/p#section -refresh")
+        assertEquals(
+            "https://example.com/p#section" to "-refresh",
+            ScrapeAPIUtils.splitConfiguredUrlForTransport("https://example.com/p#section -refresh")
+        )
+    }
+
+    @Test
+    @DisplayName("a '#' in the args half is refused by name, with the selector form to use instead")
+    fun hashInTheArgsHalfIsRefused() {
+        val e = assertThrows(IllegalArgumentException::class.java) {
+            ScrapeAPIUtils.requireTransportSafeArgs("https://example.com/p -requireNotBlank '#productTitle'")
+        }
+        assertTrue(e.message!!.contains("#productTitle"), e.message)
+        assertTrue(e.message!!.contains("[id=productTitle]"), e.message)
+    }
+
     /**
      * The same normalization the engine applies before it looks a page up: the inline args of the
      * url merged into the options, the url itself left as the cache key.

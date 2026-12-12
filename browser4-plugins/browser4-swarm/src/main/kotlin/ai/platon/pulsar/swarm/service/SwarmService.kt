@@ -355,7 +355,11 @@ open class SwarmService(
      * Submit a scraping task
      * */
     override fun submit(query: QueryRequest): String {
-        return submit(ScrapeRequest(query.toSQL()).also { it.batchId = query.batchId })
+        // The options are structured here, so they are handed to the task as args instead of being
+        // interpolated into the statement's url (see QueryRequest.toSQL).  The field is set after
+        // construction so the constructor signature stays compatible with released plugins.
+        val request = ScrapeRequest(query.toSQL(), query.batchId).also { it.args = query.args }
+        return submit(request)
     }
 
     /**

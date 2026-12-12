@@ -12,6 +12,15 @@
 - Supports both portal (index) pages and item (detail) pages
 - Parameters are merged when multiple sources are provided
 
+> **How the options travel matters for `#`.** LoadOptions are parsed as argv, so a CSS id selector
+> such as `-requireNotBlank "#productTitle"` is a perfectly legal value.  The problem is the
+> **transport**: where the options are concatenated into one `<url> <options>` string (a legacy
+> REST payload, a crawl seed with trailing options, `swarm submit --load-options`), that string is
+> parsed as a url first and `#` starts the fragment — the option's value and every option after it
+> are dropped.  Those paths now fail loudly instead of silently losing the option; pass the
+> options through a structured field instead (`crawl --args`, `swarm query`, the MCP `args`
+> argument), or write the selector as `[id=productTitle]`.
+
 ---
 
 ## Quick Reference

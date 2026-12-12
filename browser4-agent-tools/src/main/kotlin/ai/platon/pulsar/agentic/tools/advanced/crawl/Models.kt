@@ -16,13 +16,30 @@ data class ScrapeRequest(
     var sql: String,
     /** Optional id shared by every task of one batch submission. */
     var batchId: String? = null,
-)
+) {
+    /**
+     * The caller's LoadOptions, when they did **not** travel inside [sql].
+     *
+     * A `@url` placeholder can only carry the url: the statement's url is one string, and a `#` in
+     * an option value there is dropped by the url parser together with every option after it.  A
+     * caller that has structured options (a `QueryRequest`) hands them over here instead, and the
+     * hyperlink passes them on as the load's own args — where `#` is a literal.
+     *
+     * Declared in the class body, **not** in the primary constructor, on purpose: this class is
+     * resolved by the independently versioned `browser4-swarm` plugin, and adding a constructor
+     * parameter would change the synthetic default-argument constructor signature that an already
+     * released plugin links against (`NoSuchMethodError` at `submit(query)` for every older
+     * plugin).  A body property leaves the constructor ABI alone.
+     * */
+    var args: String? = null
+}
 
 /**
  * An X-SQL based query request.
  *
- * The query is an X-SQL with `@url` variable that can be used to refer to the URL and args passed in the request,
- * e.g. `select dom_first_text(dom, '#title') as title from load_and_select('@url', ':root')`.
+ * The query is an X-SQL with an `@url` variable that stands for the **url** of the request, e.g.
+ * `select dom_first_text(dom, '#title') as title from load_and_select('@url', ':root')`.  The
+ * `args` are not interpolated into that placeholder — see [toSQL].
  * */
 data class QueryRequest @JsonCreator constructor(
     @param:JsonProperty("url") var url: String = "",
@@ -34,8 +51,17 @@ data class QueryRequest @JsonCreator constructor(
         require(query.isNotBlank()) { "query must not be blank" }
     }
 
+    /**
+     * The statement with `@url` substituted by the url **only**.
+     *
+     * The LoadOptions do not belong in this placeholder: the url inside the statement is parsed as
+     * a url, so a `#` in an option value is dropped along with every option after it — the
+     * `-requireNotBlank '#productTitle'` case, which then never reaches the page-quality gate.
+     * They travel as [ScrapeRequest.args] instead and are handed to the load as its own args
+     * (`XSQLHyperlink`), where every option token is an ordinary argv word.
+     */
     fun toSQL(): String {
-        return SQLTemplate(query).createSQL("$url $args")
+        return SQLTemplate(query).createSQL(url.trim())
     }
 }
 
