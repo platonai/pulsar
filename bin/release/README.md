@@ -59,6 +59,32 @@ snapshot would leave `X.Y.Z-SNAPSHOT` plugin jars in an `X.Y.Z` reactor, which
 the Maven release build no longer resolves; `release` now also fails loudly when
 any reactor pom still carries `-SNAPSHOT` after the rewrite.
 
+**Why the lock exists, and what it has cost.** The lock is deliberate: a repo
+version bump used to move every plugin artifact, including unchanged ones, and
+the runtime bundle then refused to ship the older JARs (`539d0859de`). It has
+two recorded failure modes, both fixed in favour of the design rather than by
+reverting it:
+
+- **v4.17.5 → v4.17.6:** `mvn versions:set -DprocessAllModules` renamed **all 17
+  plugins** although none had changed; fixed by snapshotting and restoring the
+  locked plugin versions and every pin that points at them (`342ba04496`).
+- **v4.17.6 release:** restoring locked `X.Y.Z-SNAPSHOT` plugin versions into a
+  final `X.Y.Z` reactor left SNAPSHOT jars in a release build and broke Maven
+  resolution; fixed by finalizing SNAPSHOT plugins during `release` and failing
+  when any `-SNAPSHOT` remains (`48be8b407a`).
+
+Rules for new release tooling:
+
+- Any script that rewrites poms globally (`versions:set`, `sed`-style edits)
+  must snapshot and restore the `browser4-plugins/` versions **and the literal
+  pins on them**. Do not "fix" a lagging plugin by bumping it — a plugin version
+  only moves when the plugin code changes.
+- `release` must only lock already-final plugin versions; a plugin still on
+  `-SNAPSHOT` is finalized with the reactor, never restored.
+- `check` accepts a plugin version that differs from `VERSION` (by design) but
+  requires a pin to match the plugin's own version. Host/plugin compatibility is
+  enforced separately by the plugin `sdkVersion` check, not by this lock.
+
 ### `bump-version.ps1` → `version.mjs bump`
 
 **Deprecated.** Use `node bin/version.mjs bump <part>` instead.
